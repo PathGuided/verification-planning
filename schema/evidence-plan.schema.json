@@ -1,0 +1,417 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/PathGuided/verification-planning/schema/evidence-plan.schema.json",
+  "title": "Evidence plan, version 2",
+  "description": "Shape only. The validator also checks that links exist, point both ways and stay within one decision phase.",
+  "type": "object",
+  "required": [
+    "version",
+    "spec",
+    "context",
+    "posture",
+    "claims",
+    "failureHypotheses",
+    "gates"
+  ],
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "spec": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relative path of the spec the plan was written from."
+    },
+    "context": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative path of the sourced project facts the plan relies on."
+        }
+      }
+    },
+    "posture": {
+      "type": "object",
+      "required": [
+        "risk",
+        "rationale",
+        "changeTypes",
+        "boundaries",
+        "impacts",
+        "requiredLayers",
+        "independence",
+        "environments",
+        "reversibility",
+        "uncertainty",
+        "qaMode"
+      ],
+      "properties": {
+        "risk": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "changeTypes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "boundaries": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "impacts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "requiredLayers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "independence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "environments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reversibility": {
+          "enum": [
+            "easy",
+            "moderate",
+            "hard",
+            "irreversible"
+          ]
+        },
+        "uncertainty": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "qaMode": {
+          "enum": [
+            "automated",
+            "automated-with-exploration-output",
+            "blocked-automation-gap"
+          ]
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/claim"
+      }
+    },
+    "failureHypotheses": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/failureHypothesis"
+      }
+    },
+    "gates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/gate"
+      }
+    }
+  },
+  "$defs": {
+    "claim": {
+      "type": "object",
+      "required": [
+        "id",
+        "statement",
+        "phase",
+        "requirements",
+        "failureHypotheses",
+        "gates"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^CL-[1-9][0-9]*$"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A behavior someone could show to be false."
+        },
+        "phase": {
+          "enum": [
+            "merge",
+            "deploy",
+            "post-deploy"
+          ]
+        },
+        "priority": {
+          "enum": [
+            "must-ship",
+            "important",
+            "nice-to-have"
+          ]
+        },
+        "fallback": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 900,
+          "description": "Simpler behavior that is acceptable if the full behavior proves expensive. Not allowed on a must-ship claim."
+        },
+        "requirements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "failureHypotheses": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^FH-[1-9][0-9]*$"
+          }
+        },
+        "gates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^EV-[1-9][0-9]*$"
+          }
+        }
+      }
+    },
+    "failureHypothesis": {
+      "type": "object",
+      "required": [
+        "id",
+        "statement",
+        "claims",
+        "gates"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^FH-[1-9][0-9]*$"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One specific way the claim could be false while simple checks pass."
+        },
+        "claims": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^CL-[1-9][0-9]*$"
+          }
+        },
+        "gates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^EV-[1-9][0-9]*$"
+          }
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "description",
+        "command",
+        "environment",
+        "independence",
+        "effects",
+        "authorization",
+        "artifact",
+        "phase",
+        "required",
+        "ownerStep",
+        "claims",
+        "rejects"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^EV-[1-9][0-9]*$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "The behavior in product words."
+        },
+        "type": {
+          "enum": [
+            "tried-to-break-it",
+            "compared-it",
+            "rehearsed-it",
+            "used-it",
+            "ran-it",
+            "measured-it",
+            "read-it",
+            "looked-at-it",
+            "watched-it"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The layer of the test stack, in your own words."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "independence": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the expected result comes from, if not from the code being checked."
+        },
+        "effects": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What running the check changes, including setup and cleanup."
+        },
+        "authorization": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who or what permits running it."
+        },
+        "artifact": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "phase": {
+          "enum": [
+            "merge",
+            "deploy",
+            "post-deploy"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "ownerStep": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The implementation step that must make the check pass."
+        },
+        "authorStep": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The earlier step that writes the check, when a different step does."
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "claims": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^CL-[1-9][0-9]*$"
+          }
+        },
+        "rejects": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^FH-[1-9][0-9]*$"
+          }
+        },
+        "status": {
+          "enum": [
+            "planned",
+            "passed",
+            "failed",
+            "blocked",
+            "stale",
+            "pending"
+          ]
+        },
+        "proof": {
+          "type": "string",
+          "description": "What was seen."
+        },
+        "boundary": {
+          "type": "string",
+          "description": "The nearest thing a reader might assume that the check does not show."
+        },
+        "observedCommit": {
+          "type": "string",
+          "description": "The commit the check ran on."
+        },
+        "applicability": {
+          "type": "string",
+          "description": "Why a result from an earlier commit still applies."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,282 @@
+{
+  "version": 2,
+  "spec": "spec.md",
+  "context": {
+    "path": "context.md"
+  },
+  "posture": {
+    "risk": "high",
+    "rationale": "The export contains billing records, and a missing account check would show one customer another customer's invoices.",
+    "changeTypes": [
+      "new route",
+      "new file format"
+    ],
+    "boundaries": [
+      "browser to server",
+      "server to database",
+      "account isolation"
+    ],
+    "impacts": [
+      "account owners",
+      "finance teams who import the file"
+    ],
+    "requiredLayers": [
+      "focused integration",
+      "browser journey"
+    ],
+    "independence": [
+      "totals worked out by hand from the fixture invoices"
+    ],
+    "environments": [
+      "disposable test database",
+      "production after release"
+    ],
+    "reversibility": "easy",
+    "uncertainty": "low",
+    "qaMode": "automated"
+  },
+  "claims": [
+    {
+      "id": "CL-1",
+      "statement": "An account owner can download last month's invoices as a CSV file.",
+      "phase": "merge",
+      "priority": "must-ship",
+      "requirements": [
+        "AC-1"
+      ],
+      "failureHypotheses": [
+        "FH-1"
+      ],
+      "gates": [
+        "EV-1"
+      ],
+      "fallback": "Email the file instead."
+    },
+    {
+      "id": "CL-2",
+      "statement": "The totals in the file equal the totals on the invoice page.",
+      "phase": "merge",
+      "priority": "must-ship",
+      "requirements": [
+        "AC-2"
+      ],
+      "failureHypotheses": [
+        "FH-2"
+      ],
+      "gates": [
+        "EV-2"
+      ]
+    },
+    {
+      "id": "CL-3",
+      "statement": "A person from another account cannot download the file.",
+      "phase": "merge",
+      "priority": "must-ship",
+      "requirements": [
+        "AC-3"
+      ],
+      "failureHypotheses": [
+        "FH-3"
+      ],
+      "gates": [
+        "EV-2"
+      ]
+    },
+    {
+      "id": "CL-4",
+      "statement": "An export of 10,000 invoices finishes within 30 seconds.",
+      "phase": "merge",
+      "priority": "important",
+      "fallback": "Limit one export to 2,000 invoices and say so on the page.",
+      "requirements": [
+        "AC-4"
+      ],
+      "failureHypotheses": [
+        "FH-4"
+      ],
+      "gates": [
+        "EV-4"
+      ]
+    },
+    {
+      "id": "CL-5",
+      "statement": "Exports succeed with production storage permissions.",
+      "phase": "post-deploy",
+      "priority": "important",
+      "requirements": [
+        "AC-1"
+      ],
+      "failureHypotheses": [
+        "FH-5"
+      ],
+      "gates": [
+        "EV-5"
+      ]
+    }
+  ],
+  "failureHypotheses": [
+    {
+      "id": "FH-1",
+      "statement": "The export route works, but the page's button still calls the old endpoint.",
+      "claims": [
+        "CL-1"
+      ],
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "FH-2",
+      "statement": "Refunds are exported as positive amounts.",
+      "claims": [
+        "CL-2"
+      ],
+      "gates": [
+        "EV-2"
+      ]
+    },
+    {
+      "id": "FH-3",
+      "statement": "The route checks that someone is signed in, but not which account they belong to.",
+      "claims": [
+        "CL-3"
+      ],
+      "gates": [
+        "EV-3"
+      ]
+    },
+    {
+      "id": "FH-4",
+      "statement": "The export runs one query per invoice.",
+      "claims": [
+        "CL-4"
+      ],
+      "gates": [
+        "EV-4"
+      ]
+    },
+    {
+      "id": "FH-5",
+      "statement": "The production service account cannot write to the export bucket.",
+      "claims": [
+        "CL-5"
+      ],
+      "gates": [
+        "EV-5"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "id": "EV-1",
+      "title": "An owner clicks Export and receives last month's file",
+      "type": "used-it",
+      "kind": "browser-journey",
+      "description": "Sign in as an owner, click Export on the invoice page and read the downloaded file.",
+      "command": "node --test test/browser/invoice-export.test.mjs",
+      "environment": "Local app with a disposable database",
+      "independence": "Expected invoice numbers come from the fixture list, not from the export code.",
+      "effects": "Creates and removes one temporary database.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/invoice-export-journey.txt",
+      "phase": "merge",
+      "required": true,
+      "ownerStep": 3,
+      "claims": [
+        "CL-1"
+      ],
+      "rejects": [
+        "FH-1"
+      ]
+    },
+    {
+      "id": "EV-2",
+      "title": "File totals match hand-worked totals, refunds included",
+      "type": "compared-it",
+      "kind": "integration-test",
+      "description": "Export a month with three invoices and one refund, then compare each total.",
+      "command": "node --test --test-name-pattern \"totals\" test/invoice-export.test.mjs",
+      "environment": "Local test database",
+      "independence": "Totals were worked out by hand from the fixture.",
+      "effects": "Writes only to the test database.",
+      "authorization": "Local checks only",
+      "artifact": "/tmp/totals.txt",
+      "phase": "merge",
+      "required": true,
+      "ownerStep": 2,
+      "claims": [
+        "CL-2"
+      ],
+      "rejects": [
+        "FH-2"
+      ]
+    },
+    {
+      "id": "EV-3",
+      "title": "Another account's owner is refused",
+      "type": "tried-to-break-it",
+      "kind": "integration-test",
+      "description": "Request account A's export while signed in as the owner of account B.",
+      "command": "node --test --test-name-pattern \"other account\" test/invoice-export.test.mjs",
+      "environment": "Local test database",
+      "independence": "The refusal is specified as 404 with an empty body.",
+      "effects": "Writes only to the test database.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/invoice-export-isolation.txt",
+      "phase": "merge",
+      "required": true,
+      "ownerStep": 2,
+      "claims": [
+        "CL-3"
+      ],
+      "rejects": [
+        "FH-3"
+      ]
+    },
+    {
+      "id": "EV-4",
+      "title": "A 10,000-invoice export finishes within 30 seconds",
+      "type": "measured-it",
+      "kind": "benchmark",
+      "description": "Export 10,000 generated invoices and record elapsed time and query count.",
+      "command": "node bench/invoice-export.mjs && git checkout -- dist/",
+      "environment": "Local test database",
+      "independence": "The limit comes from AC-4.",
+      "effects": "Creates and removes one temporary database.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/invoice-export-timing.json",
+      "phase": "merge",
+      "required": true,
+      "ownerStep": 2,
+      "timeout": 120,
+      "claims": [
+        "CL-4"
+      ],
+      "rejects": [
+        "FH-4"
+      ]
+    },
+    {
+      "id": "EV-5",
+      "title": "The first production exports succeed",
+      "type": "watched-it",
+      "kind": "post-deploy-observation",
+      "description": "After release, read the export error count for the first hour.",
+      "command": "node ops/read-export-errors.mjs --hours 1",
+      "environment": "Production, read only",
+      "independence": "Counts come from the storage service, not the application.",
+      "effects": "Reads metrics; changes nothing.",
+      "authorization": "The person who releases the change",
+      "artifact": "evidence/invoice-export-first-hour.json",
+      "phase": "merge",
+      "required": true,
+      "ownerStep": 3,
+      "claims": [
+        "CL-5"
+      ],
+      "rejects": [
+        "FH-5"
+      ]
+    }
+  ]
+}

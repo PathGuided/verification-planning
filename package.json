@@ -1,0 +1,20 @@
+{
+  "name": "@pathguided/verification-planning",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A format, validator and notes for planning how a code change should be verified",
+  "homepage": "https://pathguided.com",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": { "verification-plan": "./src/cli.mjs" },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./schema": "./schema/evidence-plan.schema.json"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "demo": "node demo/run-demo.mjs"
+  },
+  "engines": { "node": ">=22.19.0" },
+  "repository": { "type": "git", "url": "https://github.com/PathGuided/verification-planning.git" }
+}
