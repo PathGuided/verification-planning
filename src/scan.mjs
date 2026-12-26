@@ -146,7 +146,8 @@ function classifyGithubWorkflow(text) {
 }
 
 function shellQuotePath(relPath) {
-  return /\s/.test(relPath) ? `"${relPath.replace(/"/g, '\\"')}"` : relPath;
+  const path = relPath.startsWith('-') ? './' + relPath : relPath;
+  return /^[a-zA-Z0-9_@./+-]+$/.test(path) ? path : '"' + path + '"';
 }
 
 function formatAffectedTestsTitle(affectedTests) {
@@ -168,7 +169,10 @@ const MAX_TARGETED_TEST_FILES = 20;
 
 function buildTargetedTestCommand(inventory, affectedTestFiles) {
   if (!affectedTestFiles.length) return inventory.primaryTestCommand || null;
-  if (affectedTestFiles.length > MAX_TARGETED_TEST_FILES) {
+  // Plans may run under either sh or cmd.exe. Fall back for characters
+  // that can expand even in a double-quoted argument on either shell.
+  if (affectedTestFiles.length > MAX_TARGETED_TEST_FILES ||
+      affectedTestFiles.some(file => /["\\$\x60%!\r\n]/.test(file))) {
     return inventory.primaryTestCommand || null;
   }
   const runners = inventory.testRunners || [];
@@ -201,7 +205,7 @@ function buildTargetedTestCommand(inventory, affectedTestFiles) {
       const dir = normalizeRel(dirname(f));
       return !dir || dir === '.' ? './.' : `./${dir}`;
     }))].sort();
-    return `go test ${pkgDirs.join(' ')}`;
+    return `go test ${pkgDirs.map(shellQuotePath).join(' ')}`;
   }
   return inventory.primaryTestCommand || null;
 }

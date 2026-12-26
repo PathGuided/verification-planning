@@ -1255,3 +1255,42 @@ test('workingTree mode rejects uncommitted edits to scoped files even when recei
     cleanupDir(dir);
   }
 });
+
+// node --test --test-name-pattern='latest watch|linked merge' test/attestation-verdict.test.mjs
+test('latest watch failure supersedes a pass even when receipts arrive out of order', () => {
+  const headSha = 'a'.repeat(40);
+  const plan = makeValidPlan({ headSha, includePostDeployGate: true });
+  const gate = plan.gates.find(g => g.phase === 'post-deploy');
+  const observe = (ok, observedAt) => createExecutionReceipt({ plan, gate, headSha, runResult: { ok }, observedAt });
+  const passed = observe(true, '2026-01-01T00:00:01Z');
+  const failed = observe(false, '2026-01-01T00:00:02Z');
+  const recovered = observe(true, '2026-01-01T00:00:03Z');
+  const status = receipts => decideDeploySafety({ plan, head: headSha, receipts }).postDeployWatch.status;
+  assert.equal(status([failed, passed]), 'failed');
+  assert.equal(status([recovered, failed]), 'observed');
+});
+
+test('a linked merge check cannot replace a deploy rehearsal for destructive DDL', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'README.md', 'Billing');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-m', 'base');
+    const base = git(dir, 'rev-parse', 'HEAD');
+    writeRel(dir, 'migrations/drop.sql', 'ALTER TABLE invoices DROP COLUMN legacy_cents;');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-m', 'drop legacy column');
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const plan = makeValidPlan({ baseSha: base, headSha: head, includeDeployGate: true, changeReceipts: [{
+      id: 'CR-1', category: 'schema-and-migrations', status: 'attention', summary: 'Drop legacy column', gates: ['EV-1', 'EV-2'],
+    }] });
+    const receipts = plan.gates.map(gate => createExecutionReceipt({ gate, plan, headSha: head, runResult: { ok: true } }));
+    const decide = evidence => decideDeploySafety({ plan, repoDir: dir, base, head, receipts: evidence, requireFalsifiedMustShip: false });
+    const missing = decide(receipts.slice(0, 1));
+    assert.equal(missing.evidenceSummary.uncoveredDiffHazards, 1);
+    assert.equal(missing.safeToMerge, false);
+    assert.equal(decide(receipts).verdict, 'SAFE');
+  } finally {
+    cleanupDir(dir);
+  }
+});

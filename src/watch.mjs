@@ -99,6 +99,12 @@ function inspectLogFile(logFile) {
   };
 }
 
+function requireWatchGate(gate) {
+  if (gate.phase !== 'post-deploy' || gate.type !== 'watched-it') {
+    throw new Error('Watch requires a post-deploy watched-it gate');
+  }
+}
+
 function resolveWatchGate(gate, plan) {
   if (gate === null || gate === undefined) return null;
   if (typeof gate === 'object' && !Array.isArray(gate)) return gate;
@@ -137,6 +143,7 @@ export async function runPostDeployWatch({
   const parsedUrl = parseWatchUrl(url);
   const safeUrl = formatSafeUrl(url, parsedUrl);
   const resolvedGate = resolveWatchGate(gate, plan);
+  if (resolvedGate) requireWatchGate(resolvedGate);
   const effectiveTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
     ? Number(timeoutMs)
     : 10_000;
@@ -327,12 +334,12 @@ export function applyWatchToGate(plan, gateId, watchResult, { commit = null } = 
   const updated = structuredClone(plan);
   const gate = updated.gates?.find(g => g.id === gateId);
   if (!gate) throw new Error(`Gate ${gateId} not found in plan`);
+  requireWatchGate(gate);
   const receipt = watchResult?.receipt;
   if (!receipt || typeof receipt !== 'object') {
     throw new Error('watchResult must include a receipt object');
   }
 
-  gate.type = receipt.type || 'watched-it';
   gate.status = receipt.status;
   gate.proof = receipt.proof;
   gate.boundary = receipt.boundary;

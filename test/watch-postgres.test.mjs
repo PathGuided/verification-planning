@@ -408,3 +408,17 @@ test('rehearseSqlMigration({ engine: "postgres" }) fails closed with blocked pos
     'BEGIN;\nSET LOCAL search_path TO "vp_rehearsal_abc123";\nSELECT id FROM items -- trailing line comment\n;\nROLLBACK;\n',
   );
 });
+
+// node --test --test-name-pattern='watch rejects' test/watch-postgres.test.mjs
+test('watch rejects a deploy rehearsal before probing or attaching evidence', async () => {
+  const plan = makeWatchPlan('a'.repeat(40));
+  const gate = plan.gates[1];
+  gate.phase = 'deploy';
+  gate.type = 'rehearsed-it';
+  await assert.rejects(runPostDeployWatch({
+    url: 'http://127.0.0.1:1/health', plan, gate: gate.id,
+  }), /post-deploy watched-it/);
+  assert.throws(() => applyWatchToGate(plan, gate.id, {
+    receipt: { type: 'watched-it', status: 'passed' },
+  }), /post-deploy watched-it/);
+});

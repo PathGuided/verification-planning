@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
+  createTelemetryCollector,
   falsifyCheck,
   redactText,
   runDiffCheck,
@@ -236,5 +237,21 @@ export function compute(n) {
     assert.equal(vacuous.observed, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// node --test --test-name-pattern='HTTP span names' test/telemetry-runner.test.mjs
+test('HTTP span names redact URL credentials in normal and slow spans', async () => {
+  const collector = await createTelemetryCollector();
+  try {
+    writeFileSync(collector.jsonlPath, JSON.stringify({
+      kind: 'http.out', url: 'https://user:privatepass@example.org/api?token=privatevalue', durationMs: 1500,
+    }));
+    const digest = await collector.finalize();
+    assert.equal(digest.spans.names[0], 'http https://[redacted]@example.org/api?token=[redacted]');
+    assert.equal(digest.spans.slowSpans[0].name, digest.spans.names[0]);
+    assert.doesNotMatch(JSON.stringify(digest), /privatepass|privatevalue/);
+  } finally {
+    await collector.close();
   }
 });

@@ -592,6 +592,13 @@ function verifyFreshnessOrCarryForward({ receipt, gate, currentHeadSha, currentT
   return { ok: true, carriedForward: true };
 }
 
+// Prefer observations of the current head. Input order breaks timestamp ties.
+function latestEvaluation(evaluations, currentHeadSha) {
+  const exact = evaluations.filter(e => e.receipt?.repo?.headSha === currentHeadSha);
+  return (exact.length ? exact : evaluations).reduce((latest, next) =>
+    Date.parse(latest.receipt.observedAt) > Date.parse(next.receipt.observedAt) ? latest : next);
+}
+
 function evaluateSingleReceipt({
   receipt,
   gate,
@@ -920,18 +927,7 @@ export function decideDeploySafety({
       continue;
     }
 
-    // Evaluate all candidate receipts for this gate in chronological order (stable by input order).
-    const sortedCandidates = candidates
-      .map((receipt, index) => ({ receipt, index, ts: Date.parse(receipt?.observedAt || '') }))
-      .sort((a, b) => {
-        const aValid = Number.isFinite(a.ts);
-        const bValid = Number.isFinite(b.ts);
-        if (aValid && bValid && a.ts !== b.ts) return a.ts - b.ts;
-        return a.index - b.index;
-      })
-      .map(item => item.receipt);
-
-    const evaluations = sortedCandidates.map(receipt => evaluateSingleReceipt({
+    const evaluations = candidates.map(receipt => evaluateSingleReceipt({
       receipt,
       gate,
       plan,
@@ -963,11 +959,7 @@ export function decideDeploySafety({
       continue;
     }
 
-    // Prefer the latest receipt observed at currentHeadSha; otherwise evaluate the latest overall candidate.
-    const exactHeadEvals = evaluations.filter(e => e.receipt?.repo?.headSha === currentHeadSha);
-    const chosen = exactHeadEvals.length > 0
-      ? exactHeadEvals[exactHeadEvals.length - 1]
-      : evaluations[evaluations.length - 1];
+    const chosen = latestEvaluation(evaluations, currentHeadSha);
 
     if (chosen.ok) {
       evidenceSummary.verifiedReceipts += 1;
@@ -1021,7 +1013,7 @@ export function decideDeploySafety({
       requireSignature,
       requireFalsifiedMustShip: false,
     }));
-    if (!evals.some(e => e.tampered) && evals.some(e => e.ok)) {
+    if (!evals.some(e => e.tampered) && latestEvaluation(evals, currentHeadSha).ok) {
       evidenceSummary.verifiedReceipts += 1;
     } else {
       postDeployFailed = true;
@@ -1136,9 +1128,9 @@ export function decideDeploySafety({
     if (signals.destructiveDdl.length > 0) {
       const ddlFiles = signals.destructiveDdl.map(extractFileFromSignal).filter(Boolean);
       const linkedMigrationGates = verifiedGatesForChangeCategory('schema-and-migrations');
-      const covered = linkedMigrationGates.size > 0 || verifiedRequiredGates.some(gate => {
-        const isRehearsal = gate.phase === 'deploy' || gate.type === 'rehearsed-it';
-        if (!isRehearsal) return false;
+      const covered = verifiedRequiredGates.some(gate => {
+        if (gate.phase !== 'deploy' || gate.type !== 'rehearsed-it') return false;
+        if (linkedMigrationGates.has(gate.id)) return true;
         const scopeCovers = Array.isArray(gate.scopePaths) && findScopeOverlaps(gate.scopePaths, ddlFiles).length > 0;
         const textCovers = MIGRATION_GATE_RE.test(gateTextBundle(gate, claimMap, failureMap));
         return scopeCovers || textCovers;

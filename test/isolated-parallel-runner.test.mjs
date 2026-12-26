@@ -276,9 +276,18 @@ test('runPlanGates({ isolated: true, concurrency: 3 }) runs 3 gates in parallel 
     writeRel(repoDir, 'src/c.mjs', 'export const calcC = x => x - 3;\n');
 
     const makeTimedCheck = (id, modulePath, fnName, expected, delayMs) => `import assert from 'node:assert/strict';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ${fnName} } from '${modulePath}';
 const startMs = Date.now();
+// Wait for the other gates even when preparing their worktrees is slow.
+// Replays reuse these markers so they can run independently.
+const ready = gate => join(${JSON.stringify(workDir)}, gate + '.ready');
+writeFileSync(ready('${id}'), '');
+while (!['EV-1', 'EV-2', 'EV-3'].every(gate => existsSync(ready(gate)))) {
+  if (Date.now() - startMs > 15000) throw new Error('Parallel gates did not start together');
+  await new Promise(resolve => setTimeout(resolve, 20));
+}
 await new Promise(r => setTimeout(r, ${delayMs}));
 assert.equal(${fnName}(10), ${expected});
 const endMs = Date.now();
@@ -802,5 +811,58 @@ test('falsifyBase forwards autoProbe, proxy, blockEgress, and allowHosts through
   } finally {
     rmSync(repoDir, { recursive: true, force: true });
     rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+// node --test --test-name-pattern='signing secret|unknown selection|artifact escape' test/isolated-parallel-runner.test.mjs
+test('isolated gates and falsification replays cannot read the signing secret', () => {
+  const dir = makeTempGitRepo('vp-signing-');
+  try {
+    // The base fails only when the key is absent. The head passes only when it is absent.
+    writeRel(dir, 'check.mjs', 'process.exit(process.env.VP_FIXTURE_KEY ? 0 : 1);');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'base check']);
+    writeRel(dir, 'check.mjs', 'process.exit(process.env.VP_FIXTURE_KEY ? 1 : 0);');
+    git(dir, ['commit', '-am', 'head check']);
+    const plan = buildPlan({ gates: [{ id: 'EV-1', command: 'node check.mjs' }] });
+    const file = join(dir, 'plan.json');
+    writeFileSync(file, JSON.stringify(plan));
+    const hmacSecret = 'fixture-signing-secret';
+    const result = runCli(['run', file, '--repo', dir, '--isolated', '--falsify-base', 'HEAD~1',
+      '--hmac-env', 'VP_FIXTURE_KEY', '--receipts-dir', join(dir, 'receipts'), '--json'],
+    { env: { ...process.env, VP_FIXTURE_KEY: hmacSecret } });
+    assert.equal(result.status, 0, result.stderr);
+    const [receipt] = JSON.parse(result.stdout).receipts;
+    assert.equal(receipt.falsification.observed, true);
+    assert.equal(verifyExecutionReceipt(receipt, {
+      plan, gate: plan.gates[0], hmacSecret, requireSignature: true, artifactBaseDir: dir,
+    }).valid, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('unknown selection rejects the entire request before running any gate', async () => {
+  const plan = buildPlan({ gates: [{ id: 'EV-1', command: 'node --version' }] });
+  await assert.rejects(runPlanGates(plan, { gateIds: ['EV-1', 'EV-9'], writeArtifacts: false }), /Unknown gate IDs: EV-9/);
+  await assert.rejects(runPlanGates(plan, { phase: 'merg' }), /Unknown gate phase/);
+});
+
+test('artifact escape via a parent path or symlink cannot write outside the plan', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vp-output-'));
+  try {
+    const planDir = join(dir, 'plan');
+    mkdirSync(planDir);
+    symlinkSync(dir, join(planDir, 'link'), 'junction');
+    const plan = buildPlan({ gates: [{ id: 'EV-1', command: 'node --version' }] });
+    plan.gates[0].artifact = '../outside.json';
+    assert.equal(validatePlan(plan).ok, false);
+    await assert.rejects(runPlanGates(plan, { repoDir: dir, planDir }), /within its output directory/);
+    assert.equal(existsSync(join(dir, 'outside.json')), false);
+    plan.gates[0].artifact = 'link/new/report.json';
+    await assert.rejects(runPlanGates(plan, { repoDir: dir, planDir }), /follow a link/);
+    assert.equal(existsSync(join(dir, 'new')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

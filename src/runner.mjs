@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createExecutionReceipt } from './attestation.mjs';
 import { createEgressProxy } from './egress-proxy.mjs';
+import { PHASES } from './plan.mjs';
 import { prepareAutoProbes } from './probes.mjs';
 import { createTelemetryCollector, evaluateTelemetryAssertions, redactText, toGateTelemetry } from './telemetry.mjs';
 
@@ -309,6 +310,26 @@ export async function runWithTelemetry({
   }
 }
 
+// Check existing components before creating directories. realpath alone misses
+// dangling links and paths whose final component hasn't been created yet.
+function outputPath(base, name) {
+  const target = resolve(base, name);
+  const rel = relative(base, target);
+  if (!rel || isAbsolute(rel) || rel.split(sep)[0] === '..' || /^(?:[\\/]|~|[A-Za-z]:)/.test(name)) {
+    throw new Error('Artifact must stay within its output directory');
+  }
+  let current = base;
+  for (const part of rel.split(sep)) {
+    current = join(current, part);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) {
+      throw new Error('Artifact output cannot follow a link');
+    }
+  }
+  return target;
+}
+
 /**
  * Execute selected gates from an evidence plan in `repoDir` (or each in its own clean
  * detached Git worktree when `isolated: true`, optionally in parallel via `concurrency`),
@@ -369,6 +390,22 @@ export async function runPlanGates(plan, {
     selected.push(gate);
   }
 
+  if (selectedIds) {
+    const missing = [...selectedIds].filter(id => !originalGatesById.has(id));
+    if (missing.length) throw new Error('Unknown gate IDs: ' + missing.join(', '));
+  } else if (!PHASES.includes(phase)) {
+    throw new Error('Unknown gate phase: ' + phase);
+  }
+
+  // Keep the signing key (including aliases) out of the gate and its replays.
+  // Undefined entries are omitted by spawn without mutating the harness environment.
+  const env = {};
+  if (typeof signingKey === 'string' && signingKey) {
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value === signingKey) env[name] = undefined;
+    }
+  }
+
   const parsedConcurrency = Number(concurrency);
   const normalizedConcurrency = Number.isFinite(parsedConcurrency) ? Math.floor(parsedConcurrency) : 1;
   const poolSize = selected.length > 0
@@ -387,6 +424,7 @@ export async function runPlanGates(plan, {
       const run = await runWithTelemetry({
         shellCommand: gate.command,
         cwd: execDir,
+        env,
         timeoutMs: gateTimeout,
         proxy,
         blockEgress,
@@ -410,8 +448,8 @@ export async function runPlanGates(plan, {
 
     const primaryArtifact = Array.isArray(gate.artifact) ? gate.artifact[0] : gate.artifact;
     let writtenArtifactPath = null;
-    if (writeArtifacts && primaryArtifact && !/^(?:[\\/]|~|[A-Za-z]:[\\/])/.test(primaryArtifact)) {
-      const target = resolve(resolvedPlanDir, primaryArtifact);
+    if (writeArtifacts && primaryArtifact) {
+      const target = outputPath(resolvedPlanDir, primaryArtifact);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, `${JSON.stringify({
         gate: gate.id,
@@ -452,6 +490,7 @@ export async function runPlanGates(plan, {
           shellCommand: gate.command,
           timeoutMs: gateTimeout,
           assertions: falsifyAssertions,
+          env,
           proxy,
           blockEgress,
           allowHosts,
@@ -496,7 +535,7 @@ export async function runPlanGates(plan, {
         dirtyBefore,
         dirtyAfter,
       });
-      receiptPath = join(rDir, `${gate.id}.receipt.json`);
+      receiptPath = outputPath(rDir, `${gate.id}.receipt.json`);
       writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
     }
 
@@ -603,6 +642,7 @@ export async function runDiffCheck({
   shellCommand = null,
   timeoutMs = 120_000,
   assertions = {},
+  env = {},
   proxy = false,
   blockEgress = false,
   allowHosts = null,
@@ -622,6 +662,7 @@ export async function runDiffCheck({
     shellCommand,
     timeoutMs,
     assertions,
+    env,
     proxy,
     blockEgress,
     allowHosts,
@@ -688,6 +729,7 @@ export async function falsifyCheck({
   shellCommand = null,
   timeoutMs = 120_000,
   assertions = {},
+  env = {},
   proxy = false,
   blockEgress = false,
   allowHosts = null,
@@ -700,6 +742,7 @@ export async function falsifyCheck({
     shellCommand,
     timeoutMs,
     assertions,
+    env,
     proxy,
     blockEgress,
     allowHosts,
@@ -716,7 +759,7 @@ export async function falsifyCheck({
     }));
 
     const brokenRun = await withDetachedWorktree(root, headSha, async wtDir => {
-      const inject = await runWithTelemetry({ shellCommand: faultCommand, cwd: wtDir, timeoutMs: 30_000 });
+      const inject = await runWithTelemetry({ shellCommand: faultCommand, env, cwd: wtDir, timeoutMs: 30_000 });
       if (!inject.ok) throw new Error(`Fault injection command failed (exit ${inject.exitCode}): ${inject.stderr || inject.stdout}`);
       return runWithTelemetry({ ...telemetryOpts, cwd: wtDir });
     });

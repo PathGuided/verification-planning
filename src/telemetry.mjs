@@ -377,10 +377,11 @@ export async function createTelemetryCollector({ slowSpanMs = 1000, nPlusOneThre
     const slowSpans = [];
     for (const s of spans) {
       spanByKind[s.kind] = (spanByKind[s.kind] || 0) + 1;
-      spanNames.add(s.name);
+      const name = redactText(s.name);
+      spanNames.add(name);
       if (s.isError) errorSpans += 1;
       if (s.durationMs !== null && s.durationMs >= slowSpanMs) {
-        slowSpans.push({ name: s.name, durationMs: Math.round(s.durationMs) });
+        slowSpans.push({ name, durationMs: Math.round(s.durationMs) });
       }
     }
 

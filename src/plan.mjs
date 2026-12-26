@@ -208,7 +208,9 @@ export function validatePlan(plan, { strict = false } = {}) {
     if (problem) add(gate.id, `command ${problem}`);
     const artifacts = Array.isArray(gate.artifact) ? gate.artifact : [gate.artifact];
     if (!artifacts.length || !artifacts.every(isText)) add(gate.id, 'artifact must name at least one path');
-    else if (artifacts.some(isHostPath)) add(gate.id, 'artifact must be a relative path');
+    else if (artifacts.some(path => isHostPath(path) || /^[A-Za-z]:/.test(path) || path.split(/[\\/]/).includes('..'))) {
+      add(gate.id, 'artifact must be a relative path without parent traversal');
+    }
 
     if (gate.scopePaths !== undefined) {
       if (!Array.isArray(gate.scopePaths) || !gate.scopePaths.length || !gate.scopePaths.every(isText)) {

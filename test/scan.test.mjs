@@ -520,3 +520,24 @@ test('affectedTestFiles filters out non-runnable support/helper/screen files and
     rmSync(wideDir, { recursive: true, force: true });
   }
 });
+
+// node --test --test-name-pattern='shell-sensitive' test/scan.test.mjs
+test('shell-sensitive test paths are quoted or fall back to the project command', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+    writeRel(dir, 'src/view.mjs', 'export const view = 1;');
+    const testSource = 'import { view } from "../../src/view.mjs";\nconsole.log(view);';
+    writeRel(dir, 'test/(app)/view.test.mjs', testSource);
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-m', 'base');
+    writeRel(dir, 'src/view.mjs', 'export const view = 2;');
+    const command = () => scanChange(dir, { workingTree: true }).recommendations.mergeReceipts
+      .find(r => r.title.startsWith('Run affected local test')).command;
+    assert.equal(command(), 'node --test "test/(app)/view.test.mjs"');
+    writeRel(dir, 'test/$route/view.test.mjs', testSource);
+    assert.equal(command(), inventoryRepo(dir).primaryTestCommand);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
