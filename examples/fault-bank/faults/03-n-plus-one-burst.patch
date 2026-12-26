@@ -1,0 +1,21 @@
+--- a/examples/fault-bank/app.mjs
++++ b/examples/fault-bank/app.mjs
+@@ -42,6 +42,16 @@ export function authorizeExport(callerAccountId, targetAccountId) {
+ export function loadMonthlyInvoices(store, targetAccountId, month) {
+-  return store.query(
+-    'SELECT id, kind, cents, currency FROM invoices WHERE account_id = $1 AND month = $2',
++  const stubs = store.query(
++    'SELECT id FROM invoices WHERE account_id = $1 AND month = $2',
+     row => row.accountId === targetAccountId && row.month === month,
+   );
++  return stubs.map(stub => {
++    const [row] = store.query(
++      `SELECT id, kind, cents, currency FROM invoices WHERE id = '${stub.id}'`,
++      candidate => candidate.id === stub.id,
++    );
++    if (row.kind === 'refund') {
++      console.error(JSON.stringify({ level: 'error', msg: 'refund audit hook failed silently', invoiceId: row.id }));
++    }
++    return row;
++  });
+ }

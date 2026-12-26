@@ -1,0 +1,8 @@
+--- a/examples/fault-bank/app.mjs
++++ b/examples/fault-bank/app.mjs
+@@ -37,4 +37,4 @@ export function authorizeExport(callerAccountId, targetAccountId) {
+ export function authorizeExport(callerAccountId, targetAccountId) {
+   emitTelemetry({ kind: 'span', name: 'billing.export.authz', duration_ms: 0.1 });
+-  return Boolean(callerAccountId) && callerAccountId === targetAccountId;
++  return Boolean(callerAccountId);
+ }

@@ -1,0 +1,61 @@
+{
+  "id": "billing-export-fault-bank",
+  "description": "Minimal offline execution-graded fault bank with 3 injectable code faults and SQL migration rehearsal fixtures.",
+  "cleanControl": false,
+  "planFile": "examples/fault-bank/plan.json",
+  "assertionsByGate": {
+    "EV-3": {
+      "maxQueries": 5,
+      "maxErrors": 0
+    }
+  },
+  "faults": [
+    {
+      "id": "FAULT-1",
+      "title": "Auth bypass: authenticated cross-account caller can export another account's invoices",
+      "phase": "merge",
+      "patchFile": "examples/fault-bank/faults/01-auth-bypass.patch"
+    },
+    {
+      "id": "FAULT-2",
+      "title": "Refund sign flip: refunds exported as positive cents inflating totals",
+      "phase": "merge",
+      "patchFile": "examples/fault-bank/faults/02-refund-sign-flip.patch"
+    },
+    {
+      "id": "FAULT-3",
+      "title": "N+1 query burst and swallowed error log hidden behind HTTP 200",
+      "phase": "merge",
+      "patchFile": "examples/fault-bank/faults/03-n-plus-one-burst.patch"
+    }
+  ],
+  "migrationRehearsal": {
+    "targetEngine": "PostgreSQL 16",
+    "schemaFile": "examples/fault-bank/sql/schema.sql",
+    "seedFile": "examples/fault-bank/sql/seed.sql",
+    "migrationFile": "examples/fault-bank/sql/001-add-export-jobs.sql",
+    "rollbackFile": "examples/fault-bank/sql/001-rollback.sql",
+    "priorQueries": [
+      "SELECT id, account_id, billing_month, kind, cents, currency FROM invoices WHERE account_id = 'acct-a' AND billing_month = '2026-11' ORDER BY id",
+      "INSERT INTO invoices (id, account_id, billing_month, kind, cents, currency) VALUES ('INV-PROBE', 'acct-a', '2026-11', 'charge', 1500, 'USD')"
+    ],
+    "postQueries": [
+      "INSERT INTO export_jobs (id, account_id, billing_month, status, row_count) VALUES ('JOB-1', 'acct-a', '2026-11', 'completed', 4)",
+      "SELECT j.id, j.status, j.row_count, a.name FROM export_jobs j JOIN accounts a ON a.id = j.account_id WHERE j.id = 'JOB-1'"
+    ],
+    "breakingMigrations": [
+      {
+        "id": "MIG-BREAK-1",
+        "title": "DROP COLUMN currency breaks rolling prior-version invoice queries",
+        "migrationFile": "examples/fault-bank/sql/002-breaking-drop-column.sql",
+        "expectedStageFailed": "prior-compat-broken"
+      },
+      {
+        "id": "MIG-BREAK-2",
+        "title": "ADD COLUMN NOT NULL without DEFAULT fails on populated invoices table",
+        "migrationFile": "examples/fault-bank/sql/003-breaking-not-null.sql",
+        "expectedStageFailed": "migration-error"
+      }
+    ]
+  }
+}

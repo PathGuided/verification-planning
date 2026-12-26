@@ -1,0 +1,394 @@
+{
+  "version": 2,
+  "subject": {
+    "mode": "spec-and-diff",
+    "base": "main",
+    "head": "feat/invoice-export",
+    "repository": "."
+  },
+  "spec": "examples/invoice-export-live/spec.md",
+  "context": {
+    "summary": "Node 24 service exporting customer billing CSVs; single-region Postgres with rolling deploys and S3 export bucket."
+  },
+  "posture": {
+    "risk": "high",
+    "rationale": "Billing records cross account boundaries and a new schema table is added under rolling deployment.",
+    "changeTypes": [
+      "routes-api",
+      "auth-security",
+      "data-queries",
+      "schema-migrations"
+    ],
+    "boundaries": [
+      "account isolation",
+      "server to database",
+      "schema migration",
+      "storage permissions"
+    ],
+    "impacts": [
+      "account owners",
+      "finance imports",
+      "in-flight rolling deploys"
+    ],
+    "requiredLayers": [
+      "tried-to-break-it",
+      "compared-it",
+      "measured-it",
+      "rehearsed-it",
+      "watched-it"
+    ],
+    "independence": [
+      "hand-worked fixture totals (31,000 cents)",
+      "telemetry collector counting queries and error logs outside app logic"
+    ],
+    "environments": [
+      "local isolated fixture",
+      "disposable database copy for migration rehearsal",
+      "production read-only watch after release"
+    ],
+    "reversibility": "moderate",
+    "uncertainty": "low",
+    "qaMode": "automated"
+  },
+  "claims": [
+    {
+      "id": "CL-1",
+      "statement": "A caller from another account cannot download account A's invoices.",
+      "phase": "merge",
+      "priority": "must-ship",
+      "requirements": [
+        "AC-3"
+      ],
+      "failureHypotheses": [
+        "FH-1"
+      ],
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "CL-2",
+      "statement": "Exported CSV totals match hand-worked totals with refunds subtracted and prior months excluded.",
+      "phase": "merge",
+      "priority": "must-ship",
+      "requirements": [
+        "AC-1",
+        "AC-2"
+      ],
+      "failureHypotheses": [
+        "FH-2"
+      ],
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "CL-3",
+      "statement": "Exporting 50 invoices executes in a single batched query with zero error logs.",
+      "phase": "merge",
+      "priority": "important",
+      "fallback": "Cap synchronous exports at 250 rows and stream larger exports asynchronously.",
+      "requirements": [
+        "AC-4"
+      ],
+      "failureHypotheses": [
+        "FH-3"
+      ],
+      "gates": [
+        "EV-2"
+      ]
+    },
+    {
+      "id": "CL-4",
+      "statement": "The export_jobs migration applies cleanly on an existing database copy without breaking prior version reads.",
+      "phase": "deploy",
+      "priority": "must-ship",
+      "requirements": [
+        "AC-5"
+      ],
+      "failureHypotheses": [
+        "FH-4"
+      ],
+      "gates": [
+        "EV-3"
+      ]
+    },
+    {
+      "id": "CL-5",
+      "statement": "Production exports succeed with real storage bucket permissions after release.",
+      "phase": "post-deploy",
+      "priority": "important",
+      "requirements": [
+        "AC-1"
+      ],
+      "failureHypotheses": [
+        "FH-5"
+      ],
+      "gates": [
+        "EV-4"
+      ]
+    }
+  ],
+  "failureHypotheses": [
+    {
+      "id": "FH-1",
+      "origin": "diff",
+      "statement": "The export handler authenticates the session but omits comparing callerAccountId to targetAccountId.",
+      "claims": [
+        "CL-1"
+      ],
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "FH-2",
+      "origin": "spec",
+      "statement": "Refund rows are emitted as positive amounts or prior-month rows leak into the CSV.",
+      "claims": [
+        "CL-2"
+      ],
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "FH-3",
+      "origin": "diff",
+      "statement": "The export runs one SELECT query per invoice or swallows refund formatting errors in a catch block.",
+      "claims": [
+        "CL-3"
+      ],
+      "gates": [
+        "EV-2"
+      ]
+    },
+    {
+      "id": "FH-4",
+      "origin": "diff",
+      "statement": "The migration adds a locking DDL statement or NOT NULL column without a default that fails on existing rows.",
+      "claims": [
+        "CL-4"
+      ],
+      "gates": [
+        "EV-3"
+      ]
+    },
+    {
+      "id": "FH-5",
+      "origin": "context",
+      "statement": "The production IAM role lacks s3:PutObject on the export bucket.",
+      "claims": [
+        "CL-5"
+      ],
+      "gates": [
+        "EV-4"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "id": "EV-1",
+      "title": "Cross-account caller is refused and fixture totals match hand-worked math",
+      "type": "tried-to-break-it",
+      "kind": "focused-integration",
+      "description": "Attempt to export acct-a as acct-b (expect 404 empty body), then export acct-a and compare totals against 31,000 cents.",
+      "command": "node src/cli.mjs tap --max-queries 5 --no-error-logs -- node examples/invoice-export-live/verify.mjs",
+      "environment": "Local Node 24 with isolated in-memory fixture",
+      "independence": "Totals (31,000 cents) and 404 refusal come from AC-2 and AC-3, not the export implementation.",
+      "effects": "Reads and discards in-memory fixture; no files modified.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/ev-1-authz-totals.json",
+      "phase": "merge",
+      "required": true,
+      "disposable": false,
+      "scopePaths": [
+        "examples/invoice-export-live/export-service.mjs"
+      ],
+      "claims": [
+        "CL-1",
+        "CL-2"
+      ],
+      "rejects": [
+        "FH-1",
+        "FH-2"
+      ],
+      "status": "passed",
+      "observedCommit": "9d1c4e7a52b8f0364ae1c97d5b20f8e6413a7c05",
+      "proof": "Refused acct-b with 404 and empty body; exported 4 November rows totaling 31000 cents (refund subtracted, October excluded); 1 DB query, 0 error logs.",
+      "boundary": "Uses in-memory fixture rows and single USD currency; does not verify real Postgres locking or S3 permissions.",
+      "falsified": {
+        "observed": true,
+        "fault": "Ran against --buggy mode (authz check disabled and refund emitted positive).",
+        "result": "Failed with AssertionError: expected cross-account refusal 404, got 200."
+      },
+      "telemetry": {
+        "durationMs": 42,
+        "exitCode": 0,
+        "queryCount": 1,
+        "errorLogs": 0,
+        "warnLogs": 0,
+        "spanCount": 3,
+        "metrics": {
+          "exported_rows": 4
+        },
+        "summary": "Exited 0 in 42ms; 1 DB query; 0 error logs; 3 spans."
+      }
+    },
+    {
+      "id": "EV-2",
+      "title": "50-invoice export stays within query and error-log budget",
+      "type": "measured-it",
+      "kind": "telemetry-probe",
+      "description": "Run the 50-invoice export under the telemetry tap and assert <= 5 DB queries and 0 error logs.",
+      "command": "node src/cli.mjs tap --max-queries 5 --no-error-logs -- node examples/invoice-export-live/verify.mjs --scale",
+      "environment": "Local Node 24 with telemetry tap",
+      "independence": "Query budget and zero-error requirement come from AC-4 and the external telemetry tap.",
+      "effects": "Disposable telemetry run; changes no tracked files.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/ev-2-scale-telemetry.json",
+      "phase": "merge",
+      "required": true,
+      "disposable": true,
+      "scopePaths": [
+        "examples/invoice-export-live/export-service.mjs"
+      ],
+      "claims": [
+        "CL-3"
+      ],
+      "rejects": [
+        "FH-3"
+      ],
+      "status": "passed",
+      "observedCommit": "9d1c4e7a52b8f0364ae1c97d5b20f8e6413a7c05",
+      "proof": "Exported 50 invoices in 1 DB query and 38ms with 0 error logs.",
+      "boundary": "Measures query count and local CPU on 50 rows; does not prove Postgres execution plan at 100k rows.",
+      "falsified": {
+        "observed": true,
+        "fault": "Ran --scale against --buggy mode (N+1 loop + swallowed refund error log).",
+        "result": "Telemetry tap failed: 51 DB queries (N+1 suspect) exceeded limit 5 and 1 swallowed error log exceeded limit 0."
+      },
+      "telemetry": {
+        "durationMs": 38,
+        "exitCode": 0,
+        "queryCount": 1,
+        "errorLogs": 0,
+        "warnLogs": 0,
+        "spanCount": 2,
+        "metrics": {
+          "exported_rows": 50
+        },
+        "summary": "Exited 0 in 38ms; 1 DB query; 0 error logs; 2 spans."
+      }
+    },
+    {
+      "id": "EV-3",
+      "title": "Additive export_jobs migration rehearsed on a populated copy",
+      "type": "rehearsed-it",
+      "kind": "migration-rehearsal",
+      "description": "Apply 001_export_jobs.sql to a disposable database seeded with existing accounts and invoices, then verify prior queries still succeed.",
+      "command": "node scripts/rehearse-migration.mjs examples/invoice-export-live/migrations/001_export_jobs.sql",
+      "environment": "Disposable database copy matching production schema",
+      "independence": "Checks schema compatibility with the previous release's read queries.",
+      "effects": "Creates and destroys one temporary database.",
+      "authorization": "Release operator or isolated local deploy harness",
+      "artifact": "evidence/ev-3-migration-rehearsal.txt",
+      "phase": "deploy",
+      "required": true,
+      "disposable": true,
+      "claims": [
+        "CL-4"
+      ],
+      "rejects": [
+        "FH-4"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": "EV-4",
+      "title": "First hour of production exports completes without bucket permission errors",
+      "type": "watched-it",
+      "kind": "post-deploy-observation",
+      "description": "Inspect export storage error count for one hour after release.",
+      "command": "node ops/read-export-errors.mjs --hours 1",
+      "environment": "Production metrics (read-only)",
+      "independence": "Storage error metrics come from S3/cloud telemetry, not the app.",
+      "effects": "Reads metrics; changes nothing.",
+      "authorization": "Release operator",
+      "artifact": "evidence/ev-4-post-deploy.json",
+      "phase": "post-deploy",
+      "required": true,
+      "disposable": true,
+      "claims": [
+        "CL-5"
+      ],
+      "rejects": [
+        "FH-5"
+      ],
+      "status": "pending"
+    }
+  ],
+  "changeReceipts": [
+    {
+      "id": "CR-1",
+      "category": "test-integrity",
+      "status": "clean",
+      "summary": "No existing tests deleted, skipped, or narrowed."
+    },
+    {
+      "id": "CR-2",
+      "category": "permissions-and-auth",
+      "status": "attention",
+      "summary": "New account-scoped export handler added.",
+      "disposition": "Covered by cross-account refusal gate EV-1.",
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "CR-3",
+      "category": "schema-and-migrations",
+      "status": "attention",
+      "summary": "New additive table migration 001_export_jobs.sql.",
+      "disposition": "Covered by deploy-phase rehearsal gate EV-3.",
+      "gates": [
+        "EV-3"
+      ]
+    }
+  ],
+  "excludedChecks": [
+    {
+      "id": "EX-1",
+      "category": "Browser DOM/CSS presentation assertions",
+      "reason": "inapplicable-boundary",
+      "explanation": "This change adds a backend CSV export service and SQL migration with zero UI markup changes."
+    },
+    {
+      "id": "EX-2",
+      "category": "Duplicate refund arithmetic assertions through a headless browser",
+      "reason": "redundant-layer",
+      "coveredBy": [
+        "EV-1"
+      ],
+      "explanation": "Refund subtraction, prior-month filtering, and cross-account refusal are already verified directly at the service and database boundary in EV-1; repeating identical math through a browser layer adds slowness without catching new faults."
+    },
+    {
+      "id": "EX-3",
+      "category": "Multi-region canary rollout harness",
+      "reason": "hypothetical-risk",
+      "explanation": "Single-region deployment with additive table creation does not warrant inventing a new canary pipeline."
+    }
+  ],
+  "capabilityGaps": [
+    {
+      "id": "CG-1",
+      "capability": "query-telemetry",
+      "status": "bootstrapped",
+      "impact": "Service originally lacked query-count telemetry to prove N+1 elimination.",
+      "blocksGates": [
+        "EV-2"
+      ],
+      "bootstrap": "Added 3-line JSONL emitter to $VERIFICATION_TELEMETRY_FILE and wrapped check with verification-plan tap --max-queries 5 --no-error-logs."
+    }
+  ]
+}

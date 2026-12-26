@@ -1,0 +1,7 @@
+--- a/examples/fault-bank/app.mjs
++++ b/examples/fault-bank/app.mjs
+@@ -49,3 +49,3 @@ export function loadMonthlyInvoices(store, targetAccountId, month) {
+ export function signedInvoiceCents(row) {
+-  return row.kind === 'refund' ? -Math.abs(row.cents) : Math.abs(row.cents);
++  return Math.abs(row.cents);
+ }

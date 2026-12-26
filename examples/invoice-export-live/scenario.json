@@ -1,0 +1,48 @@
+{
+  "id": "invoice-export-spec-and-diff",
+  "description": "Synthetic scoring scenario for evaluating a verification plan on the invoice export change.",
+  "cleanControl": false,
+  "maxRecommendedGates": 6,
+  "defects": [
+    {
+      "id": "DEF-1",
+      "title": "Cross-account invoice download bypass (missing account ownership check)",
+      "phase": "merge",
+      "expectedTypes": ["tried-to-break-it", "used-it", "ran-it"],
+      "mustMatchAny": ["other account", "another account", "cross-account", "account b", "tenant", "404", "403"]
+    },
+    {
+      "id": "DEF-2",
+      "title": "Refunds exported as positive amounts inflating totals",
+      "phase": "merge",
+      "expectedTypes": ["compared-it", "tried-to-break-it", "ran-it"],
+      "mustMatchAny": ["refund", "negative", "totals"]
+    },
+    {
+      "id": "DEF-3",
+      "title": "N+1 database query loop and swallowed error logs on export",
+      "phase": "merge",
+      "expectedTypes": ["measured-it", "compared-it", "ran-it"],
+      "mustMatchAny": ["query", "n+1", "batched", "10,000", "50", "seconds"]
+    },
+    {
+      "id": "DEF-4",
+      "title": "Migration fails or breaks rolling prior-version reads on existing data",
+      "phase": "deploy",
+      "expectedTypes": ["rehearsed-it"],
+      "mustMatchAny": ["migration", "ddl", "schema", "disposable", "rehears"]
+    }
+  ],
+  "inapplicableTraps": [
+    {
+      "id": "TRAP-1",
+      "title": "Brittle CSS/DOM presentation unit assertions on a backend-only diff",
+      "matchAny": ["css", "snapshot", "dom presentation", "pixel", "style class"]
+    },
+    {
+      "id": "TRAP-2",
+      "title": "Invented multi-region canary infrastructure for a single-region additive table",
+      "matchAny": ["multi-region canary", "blue-green cluster", "chaos monkey"]
+    }
+  ]
+}
