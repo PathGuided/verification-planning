@@ -2,11 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/PathGuided/verification-planning/schema/evidence-plan.schema.json",
   "title": "Evidence plan, version 2",
-  "description": "Shape only. The validator also checks that links exist, point both ways and stay within one decision phase.",
+  "description": "Shape only. The validator also checks that links exist, point both ways, stay within one decision phase, and cover all claims and failure hypotheses with required gates.",
   "type": "object",
   "required": [
     "version",
-    "spec",
     "context",
     "posture",
     "claims",
@@ -17,21 +16,53 @@
     "version": {
       "const": 2
     },
+    "subject": {
+      "type": "object",
+      "description": "What this plan evaluates: pre-code spec, unmerged diff alone, or spec and unmerged diff together.",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "pre-code",
+            "diff-review",
+            "spec-and-diff"
+          ]
+        },
+        "base": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base git ref or commit SHA of the change."
+        },
+        "head": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Candidate git ref, commit SHA, or 'working-tree'."
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "spec": {
       "type": "string",
       "minLength": 1,
-      "description": "Relative path of the spec the plan was written from."
+      "description": "Relative path of the spec the plan was written from. Required unless subject.mode is diff-review."
     },
     "context": {
       "type": "object",
-      "required": [
-        "path"
-      ],
       "properties": {
         "path": {
           "type": "string",
           "minLength": 1,
           "description": "Relative path of the sourced project facts the plan relies on."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Inline project and release context when no separate context file exists (allowed in diff-review mode)."
         }
       }
     },
@@ -149,6 +180,27 @@
       "items": {
         "$ref": "#/$defs/gate"
       }
+    },
+    "changeReceipts": {
+      "type": "array",
+      "description": "Standing checks on what the implementation did that nobody asked for.",
+      "items": {
+        "$ref": "#/$defs/changeReceipt"
+      }
+    },
+    "excludedChecks": {
+      "type": "array",
+      "description": "Candidate receipts explicitly evaluated and excluded as low-value or inapplicable.",
+      "items": {
+        "$ref": "#/$defs/excludedCheck"
+      }
+    },
+    "capabilityGaps": {
+      "type": "array",
+      "description": "Missing repository testing, isolation, or telemetry capabilities needed for high-signal receipts.",
+      "items": {
+        "$ref": "#/$defs/capabilityGap"
+      }
     }
   },
   "$defs": {
@@ -236,6 +288,15 @@
           "minLength": 1,
           "description": "One specific way the claim could be false while simple checks pass."
         },
+        "origin": {
+          "enum": [
+            "spec",
+            "diff",
+            "context",
+            "incident"
+          ],
+          "description": "Whether this failure came from the spec, the implementation diff, project context, or a past incident."
+        },
         "claims": {
           "type": "array",
           "minItems": 1,
@@ -268,7 +329,6 @@
         "artifact",
         "phase",
         "required",
-        "ownerStep",
         "claims",
         "rejects"
       ],
@@ -354,10 +414,23 @@
         "required": {
           "type": "boolean"
         },
+        "disposable": {
+          "type": "boolean",
+          "description": "True for a catching check run against this change and discarded; false for a maintained hardening test."
+        },
+        "scopePaths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Repository-relative paths exercised by this check, used to evaluate staleness across commits."
+        },
         "ownerStep": {
           "type": "integer",
           "minimum": 1,
-          "description": "The implementation step that must make the check pass."
+          "description": "The implementation step that must make the check pass. Required in pre-code mode."
         },
         "authorStep": {
           "type": "integer",
@@ -410,6 +483,250 @@
         "applicability": {
           "type": "string",
           "description": "Why a result from an earlier commit still applies."
+        },
+        "falsified": {
+          "type": "object",
+          "description": "Observation proving the check actually fails when the target behavior is broken.",
+          "required": [
+            "observed",
+            "fault",
+            "result"
+          ],
+          "properties": {
+            "observed": {
+              "type": "boolean"
+            },
+            "fault": {
+              "type": "string",
+              "minLength": 1
+            },
+            "result": {
+              "type": "string",
+              "minLength": 1
+            },
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "commit": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "telemetry": {
+          "type": "object",
+          "description": "Structured logs, spans, query counts, and runtime signals gleaned while executing the check.",
+          "properties": {
+            "durationMs": {
+              "type": "number",
+              "minimum": 0
+            },
+            "exitCode": {
+              "type": "integer"
+            },
+            "queryCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "errorLogs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "warnLogs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "spanCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "outboundHosts": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "metrics": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            },
+            "artifact": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "changeReceipt": {
+      "type": "object",
+      "required": [
+        "id",
+        "category",
+        "status",
+        "summary"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^CR-[1-9][0-9]*$"
+        },
+        "category": {
+          "enum": [
+            "scope-drift",
+            "test-integrity",
+            "new-dependencies",
+            "permissions-and-auth",
+            "env-and-config",
+            "network-and-egress",
+            "schema-and-migrations",
+            "undelivered-scope",
+            "preexisting-failures"
+          ]
+        },
+        "status": {
+          "enum": [
+            "clean",
+            "attention",
+            "blocked",
+            "not-checked"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "disposition": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gates": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^EV-[1-9][0-9]*$"
+          }
+        }
+      }
+    },
+    "excludedCheck": {
+      "type": "object",
+      "required": [
+        "id",
+        "category",
+        "reason",
+        "explanation"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^EX-[1-9][0-9]*$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What check or receipt class was considered and declined."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "enum": [
+            "inapplicable-boundary",
+            "low-value-presentation",
+            "already-covered",
+            "hypothetical-risk",
+            "design-enforced",
+            "ci-or-operator-owned",
+            "redundant-layer",
+            "disposable-data"
+          ]
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "coveredBy": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "capabilityGap": {
+      "type": "object",
+      "required": [
+        "id",
+        "capability",
+        "status",
+        "impact"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^CG-[1-9][0-9]*$"
+        },
+        "capability": {
+          "enum": [
+            "isolated-database",
+            "http-boundary-harness",
+            "browser-harness",
+            "structured-logs",
+            "query-telemetry",
+            "trace-collector",
+            "egress-capture",
+            "fault-injection",
+            "migration-rehearsal",
+            "casework-adapter",
+            "other"
+          ]
+        },
+        "status": {
+          "enum": [
+            "open",
+            "bootstrapped",
+            "accepted-limit"
+          ]
+        },
+        "impact": {
+          "type": "string",
+          "minLength": 1
+        },
+        "blocksGates": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^EV-[1-9][0-9]*$"
+          }
+        },
+        "bootstrap": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Minimal stack-idiomatic action to close this gap."
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required when status is accepted-limit."
         }
       }
     }

@@ -1,0 +1,261 @@
+{
+  "version": 2,
+  "subject": {
+    "mode": "diff-review",
+    "base": "main",
+    "head": "HEAD",
+    "repository": "."
+  },
+  "context": {
+    "summary": "Offline fault-bank billing CSV export service and SQL migration rehearsal example."
+  },
+  "posture": {
+    "risk": "high",
+    "rationale": "Cross-account billing export with signed refund accounting, query budget, and additive export_jobs DDL.",
+    "changeTypes": [
+      "routes-api",
+      "auth-security",
+      "data-queries",
+      "schema-migrations"
+    ],
+    "boundaries": [
+      "account isolation",
+      "database query count",
+      "schema migration"
+    ],
+    "impacts": [
+      "account owners",
+      "finance exports",
+      "rolling deployments"
+    ],
+    "requiredLayers": [
+      "tried-to-break-it",
+      "compared-it",
+      "measured-it",
+      "rehearsed-it"
+    ],
+    "independence": [
+      "hand-worked fixture total (31,000 cents)",
+      "external telemetry collector query and error assertions"
+    ],
+    "environments": [
+      "isolated detached git worktree",
+      "disposable SQLite migration copy"
+    ],
+    "reversibility": "moderate",
+    "uncertainty": "low",
+    "qaMode": "automated"
+  },
+  "claims": [
+    {
+      "id": "CL-1",
+      "statement": "A caller authenticated to another account cannot export account A's invoices.",
+      "phase": "merge",
+      "priority": "must-ship",
+      "requirements": [
+        "FB-AC-1"
+      ],
+      "failureHypotheses": [
+        "FH-1"
+      ],
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "CL-2",
+      "statement": "Refund rows are exported as negative cents so monthly totals match hand-worked math.",
+      "phase": "merge",
+      "priority": "must-ship",
+      "requirements": [
+        "FB-AC-2"
+      ],
+      "failureHypotheses": [
+        "FH-2"
+      ],
+      "gates": [
+        "EV-2"
+      ]
+    },
+    {
+      "id": "CL-3",
+      "statement": "Exporting 50 invoices executes in a batched query without N+1 loops or swallowed error logs.",
+      "phase": "merge",
+      "priority": "important",
+      "fallback": "Cap synchronous CSV exports at 250 rows.",
+      "requirements": [
+        "FB-AC-3"
+      ],
+      "failureHypotheses": [
+        "FH-3"
+      ],
+      "gates": [
+        "EV-3"
+      ]
+    },
+    {
+      "id": "CL-4",
+      "statement": "The export_jobs migration applies and rolls back cleanly on populated tables without breaking prior-version queries.",
+      "phase": "deploy",
+      "priority": "must-ship",
+      "requirements": [
+        "FB-AC-4"
+      ],
+      "failureHypotheses": [
+        "FH-4"
+      ],
+      "gates": [
+        "EV-4"
+      ]
+    }
+  ],
+  "failureHypotheses": [
+    {
+      "id": "FH-1",
+      "origin": "diff",
+      "statement": "authorizeExport checks that callerAccountId is truthy but drops the equality check against targetAccountId.",
+      "claims": [
+        "CL-1"
+      ],
+      "gates": [
+        "EV-1"
+      ]
+    },
+    {
+      "id": "FH-2",
+      "origin": "spec",
+      "statement": "signedInvoiceCents emits Math.abs(row.cents) for refunds, inflating monthly CSV totals.",
+      "claims": [
+        "CL-2"
+      ],
+      "gates": [
+        "EV-2"
+      ]
+    },
+    {
+      "id": "FH-3",
+      "origin": "diff",
+      "statement": "loadMonthlyInvoices queries once per invoice ID in a loop and swallows refund errors behind HTTP 200.",
+      "claims": [
+        "CL-3"
+      ],
+      "gates": [
+        "EV-3"
+      ]
+    },
+    {
+      "id": "FH-4",
+      "origin": "diff",
+      "statement": "Migration drops an active column or adds a NOT NULL column without a default on populated rows.",
+      "claims": [
+        "CL-4"
+      ],
+      "gates": [
+        "EV-4"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "id": "EV-1",
+      "title": "Cross-account caller is refused with 404 and empty body",
+      "type": "tried-to-break-it",
+      "kind": "auth-boundary-check",
+      "description": "Invoke exportAccountCsv as acct-b targeting acct-a and assert HTTP 404 with empty CSV body.",
+      "command": "node examples/fault-bank/verify.mjs --auth",
+      "environment": "Local Node 22+ detached worktree",
+      "independence": "Expected 404 refusal comes from account-isolation requirement FB-AC-1.",
+      "effects": "Reads in-memory fixture only; no tracked files modified.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/fb-ev-1-auth.json",
+      "phase": "merge",
+      "required": true,
+      "disposable": false,
+      "scopePaths": [
+        "examples/fault-bank/app.mjs"
+      ],
+      "claims": [
+        "CL-1"
+      ],
+      "rejects": [
+        "FH-1"
+      ],
+      "status": "planned"
+    },
+    {
+      "id": "EV-2",
+      "title": "Monthly export totals match hand-worked math with negative refunds",
+      "type": "compared-it",
+      "kind": "oracle-comparison",
+      "description": "Export acct-a for 2026-11 and compare totalCents and CSV rows against 31,000 cents.",
+      "command": "node examples/fault-bank/verify.mjs --totals",
+      "environment": "Local Node 22+ detached worktree",
+      "independence": "31,000 cents (10000 + 25000 - 5000 + 1000) is derived independently of app code.",
+      "effects": "Reads in-memory fixture only; no tracked files modified.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/fb-ev-2-totals.json",
+      "phase": "merge",
+      "required": true,
+      "disposable": false,
+      "scopePaths": [
+        "examples/fault-bank/app.mjs"
+      ],
+      "claims": [
+        "CL-2"
+      ],
+      "rejects": [
+        "FH-2"
+      ],
+      "status": "planned"
+    },
+    {
+      "id": "EV-3",
+      "title": "50-invoice export stays within batched query and zero-error telemetry budget",
+      "type": "measured-it",
+      "kind": "telemetry-probe",
+      "description": "Export 50 invoices under telemetry capture and assert <= 5 DB queries and 0 error logs.",
+      "command": "node examples/fault-bank/verify.mjs --scale",
+      "environment": "Local Node 22+ detached worktree with telemetry collector",
+      "independence": "Query count and error logs are observed by the external telemetry collector.",
+      "effects": "Disposable telemetry run; no tracked files modified.",
+      "authorization": "Local checks only",
+      "artifact": "evidence/fb-ev-3-scale.json",
+      "phase": "merge",
+      "required": true,
+      "disposable": true,
+      "scopePaths": [
+        "examples/fault-bank/app.mjs"
+      ],
+      "claims": [
+        "CL-3"
+      ],
+      "rejects": [
+        "FH-3"
+      ],
+      "status": "planned"
+    },
+    {
+      "id": "EV-4",
+      "title": "Additive export_jobs migration and rollback rehearsed on populated SQLite copy",
+      "type": "rehearsed-it",
+      "kind": "migration-rehearsal",
+      "description": "Apply 001-add-export-jobs.sql to a seeded SQLite copy, verify prior and post queries, and verify rollback.",
+      "command": "node examples/fault-bank/verify.mjs --rehearse",
+      "environment": "Disposable in-memory SQLite database via node:sqlite",
+      "independence": "Prior-version queries represent the previous release's read contract.",
+      "effects": "Creates and destroys an in-memory SQLite database; no tracked files modified.",
+      "authorization": "Release operator or local harness",
+      "artifact": "evidence/fb-ev-4-migration.json",
+      "phase": "deploy",
+      "required": true,
+      "disposable": true,
+      "claims": [
+        "CL-4"
+      ],
+      "rejects": [
+        "FH-4"
+      ],
+      "status": "pending"
+    }
+  ]
+}

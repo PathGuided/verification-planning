@@ -1,8 +1,8 @@
 {
   "name": "@pathguided/verification-planning",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "A format, validator and notes for planning how a code change should be verified",
+  "description": "Zero-dependency toolkit, evidence-plan format, signed execution receipts, local telemetry tap, and agent skills for evidence-only merge-ability and deployment-safety verification",
   "homepage": "https://pathguided.com",
   "type": "module",
   "license": "Apache-2.0",
@@ -13,7 +13,8 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "demo": "node demo/run-demo.mjs"
+    "demo": "node demo/run-demo.mjs",
+    "mcp": "node src/cli.mjs mcp"
   },
   "engines": { "node": ">=22.19.0" },
   "repository": { "type": "git", "url": "https://github.com/PathGuided/verification-planning.git" }
