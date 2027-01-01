@@ -33,7 +33,7 @@ verification-plan evidence collect --kind coverage --input coverage/lcov.info \
 # 3. Deterministic InfoSec & secret scan via Casework
 casework --json security --root . --fail-on high > security.json
 verification-plan evidence collect --kind security --input security.json \
-  --block-egress --plan evidence-plan.json --gate EV-3 --write --json
+  --plan evidence-plan.json --gate EV-3 --write --json
 
 # 4. Deterministic latency percentiles & regression budget via Casework
 casework --json latency --samples 20 --warmup 2 --p95-ms 150 --baseline main-lat.json \
@@ -44,5 +44,9 @@ verification-plan evidence collect --kind performance --input latency.json \
 # 5. Validate any evidence artifact
 verification-plan evidence validate evidence.json --json
 ```
+
+Apply `--block-egress` during `verification-plan run` or `tap`. Collecting saved scan output cannot enforce network policy retroactively.
+
+Gate reports are read separately from the 16 KiB log preview. Keep JSON reports within 8,388,608 characters. Larger recognized reports fail the gate.
 
 When a gate in `evidence-plan.json` invokes `casework --json latency ...`, `casework --json security ...`, or outputs a `verification-planning.evidence.v1` JSON object directly, `verification-plan run --receipts-dir receipts --sign-key private.pem` automatically detects, embeds, and Ed25519-signs the structured evidence payload inside the gate receipt.

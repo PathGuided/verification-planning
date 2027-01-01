@@ -11,6 +11,7 @@ import { prepareAutoProbes } from './probes.mjs';
 import { createTelemetryCollector, evaluateTelemetryAssertions, redactText, toGateTelemetry } from './telemetry.mjs';
 
 const MAX_CAPTURED_CHARS = 16 * 1024;
+const MAX_EVIDENCE_CHARS = 8 * 1024 * 1024;
 const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
 const repoWorktreeLocks = new Map();
 
@@ -137,6 +138,7 @@ export async function runWithTelemetry({
   blockEgress = false,
   allowHosts = null,
   autoProbe = 'none',
+  evidenceContext = null,
 } = {}) {
   const resolvedCwd = resolve(cwd);
   const useProxy = Boolean(proxy || blockEgress);
@@ -151,6 +153,7 @@ export async function runWithTelemetry({
   const proxyEvents = [];
 
   let stdout = '';
+  let evidenceText = evidenceContext ? '' : null;
   let stderr = '';
   let stdoutBuf = '';
   let stderrBuf = '';
@@ -209,9 +212,14 @@ export async function runWithTelemetry({
         return tail;
       };
 
-      child.stdout.on('data', chunk => {
-        const text = chunk.toString('utf8');
+      // Keep the artifact log capped independently of a gate's JSON report.
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', text => {
         stdout = appendCapped(stdout, text);
+        if (evidenceText !== null && evidenceText.length <= MAX_EVIDENCE_CHARS) {
+          if (!evidenceText && !/^\s*(?:\{|$)/.test(text)) evidenceText = null;
+          else evidenceText += evidenceText ? text : text.trimStart();
+        }
         stdoutBuf = drainLines(stdoutBuf + text, collector.ingestStdoutLine);
       });
       child.stderr.on('data', chunk => {
@@ -273,6 +281,30 @@ export async function runWithTelemetry({
     }
 
     const assertionFailures = evaluateTelemetryAssertions(telemetry, assertions);
+    let evidence = null;
+    if (evidenceText) {
+      try {
+        if (evidenceText.length > MAX_EVIDENCE_CHARS) {
+          if (/"schema"\s*:\s*"verification-planning\.evidence\.v1"|"check"\s*:\s*"(latency|security)"/.test(evidenceText)) {
+            throw new Error('Evidence report exceeds the 8,388,608 character limit');
+          }
+        } else {
+          evidence = detectEvidenceInOutput(evidenceText, {
+            ...evidenceContext,
+            strict: true,
+            redact: redactText,
+            telemetry: {
+              ...telemetry,
+              egressBlocked: Boolean(blockEgress || blockedEgressEvents.length),
+              strayHosts: blockedEgressEvents.map(event => event.host),
+            },
+          });
+          if (evidence && evidence.status !== 'passed') assertionFailures.push(`Evidence ${evidence.status}`);
+        }
+      } catch (err) {
+        assertionFailures.push(`Invalid evidence: ${err.message}`);
+      }
+    }
     const { gateTelemetry, summary } = toGateTelemetry(telemetry);
     const ok = !timedOut && exitCode === 0 && assertionFailures.length === 0 && blockedEgressEvents.length === 0;
 
@@ -288,6 +320,7 @@ export async function runWithTelemetry({
       exitCode,
       timedOut,
       durationMs: telemetry.durationMs,
+      ...(evidence ? { evidence } : {}),
       stdout: redactText(stdout),
       stderr: redactText(stderr),
       telemetry,
@@ -424,6 +457,7 @@ export async function runPlanGates(plan, {
       const dirtyBefore = beforeDirty !== null ? beforeDirty.length > 0 : Boolean(useIsolatedChecks);
       const run = await runWithTelemetry({
         shellCommand: gate.command,
+        evidenceContext: { commit: headCommit, command: gate.command, title: gate.title },
         cwd: execDir,
         env,
         timeoutMs: gateTimeout,
@@ -467,13 +501,8 @@ export async function runPlanGates(plan, {
       writtenArtifactPath = target;
     }
 
-    const detectedEvidence = detectEvidenceInOutput(run.stdout, {
-      telemetry: { ...run.gateTelemetry, egressBlocked: Boolean(blockEgress) },
-      commit: headCommit,
-      command: gate.command,
-      title: gate.title || null,
-    }) || (gate.evidence && typeof gate.evidence === 'object' ? gate.evidence : null);
-
+    const detectedEvidence = run.evidence;
+    delete gate.evidence;
     if (detectedEvidence) {
       gate.evidence = detectedEvidence;
       if (!gate.boundary && detectedEvidence.epistemic?.limit) {
@@ -482,6 +511,7 @@ export async function runPlanGates(plan, {
     }
 
     gate.status = effectiveOk ? 'passed' : 'failed';
+    if (['blocked', 'pending'].includes(detectedEvidence?.status)) gate.status = detectedEvidence.status;
     if (headCommit) gate.observedCommit = headCommit;
     gate.telemetry = { ...run.gateTelemetry, ...(primaryArtifact ? { artifact: primaryArtifact } : {}) };
     gate.proof = dirtiedWorktree

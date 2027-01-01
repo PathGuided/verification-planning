@@ -1,21 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { sha256Hex } from './attestation.mjs';
-import { receiptType, RECEIPT_TYPES } from './receipt-types.mjs';
+import { receiptType } from './receipt-types.mjs';
+import { CASEWORK_CHECK_KINDS } from './casework.mjs';
+import artifactSchema from '../schema/evidence-artifact.schema.json' with { type: 'json' };
 
 export const EVIDENCE_SCHEMA = 'verification-planning.evidence.v1';
-export const EVIDENCE_KINDS = Object.freeze([
-  'visual',
-  'coverage',
-  'security',
-  'performance',
-  'migration',
-  'generic',
-]);
+export const EVIDENCE_KINDS = Object.freeze([...artifactSchema.properties.kind.enum]);
 
-const VALID_STATUSES = new Set(['passed', 'failed', 'blocked', 'pending']);
-const VALID_RECEIPT_TYPES = new Set(RECEIPT_TYPES.map(t => t.id));
 const DEFAULT_RECEIPT_BY_KIND = Object.freeze({
   visual: 'looked-at-it',
   coverage: 'ran-it',
@@ -51,63 +44,34 @@ function epistemicFor(typeId, customLimit = null) {
 /** Validate a `verification-planning.evidence.v1` payload without external dependencies. */
 export function validateEvidence(payload) {
   const problems = [];
-  const add = (at, message) => problems.push({ at, message });
-
-  if (!isObject(payload)) {
-    return { ok: false, problems: [{ at: 'evidence', message: 'must be a JSON object' }] };
-  }
-  if (payload.schema !== EVIDENCE_SCHEMA) {
-    add('schema', `must be "${EVIDENCE_SCHEMA}"`);
-  }
-  if (!EVIDENCE_KINDS.includes(payload.kind)) {
-    add('kind', `must be one of ${EVIDENCE_KINDS.join(', ')}`);
-  }
-  if (!VALID_RECEIPT_TYPES.has(payload.receiptType)) {
-    add('receiptType', `must be a known receipt type (${[...VALID_RECEIPT_TYPES].join(', ')})`);
-  }
-  if (!VALID_STATUSES.has(payload.status)) {
-    add('status', 'must be one of passed, failed, blocked, pending');
-  }
-  if (typeof payload.title !== 'string' || !payload.title.trim()) {
-    add('title', 'must be a non-empty string');
-  }
-  if (typeof payload.summary !== 'string' || !payload.summary.trim()) {
-    add('summary', 'must be a non-empty string');
-  }
-  if (!isObject(payload.epistemic)) {
-    add('epistemic', 'must be an object with label, shows, limit');
-  } else {
-    for (const field of ['label', 'shows', 'limit']) {
-      if (typeof payload.epistemic[field] !== 'string' || !payload.epistemic[field].trim()) {
-        add(`epistemic.${field}`, 'must be a non-empty string');
+  // Follow the constraints used by the bundled v1 schema, including nested rows.
+  function check(value, rule, at) {
+    const add = message => problems.push({ at: at || 'evidence', message });
+    if (rule.const !== undefined && value !== rule.const) add(`must be "${rule.const}"`);
+    if (rule.enum && !rule.enum.includes(value)) add(`must be one of ${rule.enum.join(', ')}`);
+    if (!rule.type) return;
+    const types = [rule.type].flat();
+    const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    if (!types.includes(actual) && !(types.includes('integer') && Number.isInteger(value))) {
+      return add(`must be ${types.join(' or ')}`);
+    }
+    if (actual === 'number' && (!Number.isFinite(value) || value < rule.minimum || value > rule.maximum)) {
+      add('number outside the permitted range');
+    }
+    if (actual === 'string' && value.trim().length < rule.minLength) add('must be a non-empty string');
+    if (actual === 'array' && rule.items) value.forEach((item, i) => check(item, rule.items, `${at}[${i}]`));
+    if (actual === 'object') {
+      for (const [key, child] of Object.entries(rule.properties || {})) {
+        const path = at ? `${at}.${key}` : key;
+        if (Object.hasOwn(value, key)) check(value[key], child, path);
+        else if (rule.required?.includes(key)) problems.push({ at: path, message: 'is required' });
       }
     }
   }
-  if (!isObject(payload.data)) {
-    add('data', 'must be an object');
-    return { ok: false, problems };
-  }
 
-  if (payload.kind === 'visual') {
-    if (!Array.isArray(payload.data.captures)) add('data.captures', 'must be an array');
-    if (!isObject(payload.data.checks)) add('data.checks', 'must be an object');
-  } else if (payload.kind === 'coverage') {
-    if (typeof payload.data.diffPct !== 'number' || payload.data.diffPct < 0 || payload.data.diffPct > 100) {
-      add('data.diffPct', 'must be a number between 0 and 100');
-    }
-    if (!Array.isArray(payload.data.files)) add('data.files', 'must be an array');
-  } else if (payload.kind === 'security') {
-    if (!isObject(payload.data.counts)) add('data.counts', 'must be an object');
-    if (!Array.isArray(payload.data.findings)) add('data.findings', 'must be an array');
-  } else if (payload.kind === 'performance') {
-    if (!isObject(payload.data.metrics)) add('data.metrics', 'must be an object');
-  } else if (payload.kind === 'migration') {
-    if (typeof payload.data.engine !== 'string' || !payload.data.engine.trim()) {
-      add('data.engine', 'must be a non-empty string');
-    }
-    if (!Array.isArray(payload.data.steps)) add('data.steps', 'must be an array');
-  }
-
+  check(payload, artifactSchema, '');
+  const variant = artifactSchema.allOf.find(rule => rule.if.properties.kind.const === payload?.kind);
+  if (variant && isObject(payload.data)) check(payload.data, variant.then.properties.data, 'data');
   return { ok: problems.length === 0, problems };
 }
 
@@ -147,12 +111,12 @@ export function parseLcov(lcovText, { baseDir = null } = {}) {
 export function gitChangedLines(repoDir, baseRef = 'HEAD') {
   const result = new Map();
   if (!repoDir) return result;
-  const res = spawnSync('git', ['-C', resolve(repoDir), 'diff', '-U0', baseRef], {
+  const res = spawnSync('git', ['-C', resolve(repoDir), 'diff', '-U0', '--end-of-options', baseRef, '--'], {
     encoding: 'utf8',
     timeout: 15_000,
     windowsHide: true,
   });
-  if (res.status !== 0 || !res.stdout) return result;
+  if (res.status !== 0) throw new Error(`Cannot compute changed lines: ${res.error?.message || res.stderr.trim()}`);
 
   let currentFile = null;
   for (const line of res.stdout.split(/\r?\n/)) {
@@ -193,9 +157,11 @@ function collapseLineRanges(sortedLineNums) {
 
 function readUncoveredSnippet(repoDir, relPath, uncoveredLines, lineMap, maxLines = 8) {
   if (!repoDir || !uncoveredLines.length) return [];
-  const abs = resolve(repoDir, relPath);
-  if (!existsSync(abs)) return [];
   try {
+    const root = realpathSync(repoDir);
+    const abs = realpathSync(resolve(repoDir, relPath));
+    const path = relative(root, abs);
+    if (path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path) || !statSync(abs).isFile()) return [];
     const sourceLines = readFileSync(abs, 'utf8').split(/\r?\n/);
     const first = uncoveredLines[0];
     const start = Math.max(1, first - 2);
@@ -228,8 +194,9 @@ export function collectCoverageEvidence({
   commit = null,
   command = null,
 } = {}) {
-  const parsed = parseLcov(lcovText, { baseDir: repoDir });
-  const changedMap = changedLinesByFile || (repoDir && baseRef ? gitChangedLines(repoDir, baseRef) : null);
+  const parsed = parseLcov(lcovText, { baseDir: repoDir || (baseRef ? process.cwd() : null) });
+  if (![...parsed.values()].some(record => record.lines.size)) throw new Error('Expected LCOV line records');
+  const changedMap = changedLinesByFile || (baseRef ? gitChangedLines(repoDir || process.cwd(), baseRef) : null);
 
   let totalCoveredAll = 0;
   let totalLinesAll = 0;
@@ -253,7 +220,7 @@ export function collectCoverageEvidence({
     totalCoveredAll += fileCovered;
 
     const changedSet = changedMap?.get(path) || null;
-    if (changedMap && changedMap.size > 0 && !changedSet) continue;
+    if (changedMap && !changedSet) continue;
 
     let scopedTotal = 0;
     let scopedCovered = 0;
@@ -345,7 +312,14 @@ export function collectSecurityEvidence({
   const findings = [];
   const counts = { critical: 0, high: 0, medium: 0, low: 0, passed: 0 };
 
-  if (isObject(caseworkSecurity) && Array.isArray(caseworkSecurity.findings)) {
+  const levels = ['critical', 'high', 'medium', 'low'];
+  const hasScan = Array.isArray(caseworkSecurity?.findings) || levels.some(key => Number.isInteger(caseworkSecurity?.counts?.[key]));
+  const hasAbuse = CASEWORK_CHECK_KINDS.includes(caseworkAbuse?.check);
+  if ((caseworkSecurity && !hasScan) || (caseworkAbuse && !hasAbuse)
+      || (!hasScan && !hasAbuse && !sarif?.runs?.length && !strayHosts.length && !egressBlocked && !falsified)) {
+    throw new Error('Expected a security scan, Casework abuse check, SARIF run or egress result');
+  }
+  if (Array.isArray(caseworkSecurity?.findings)) {
     for (const f of caseworkSecurity.findings) {
       const sev = String(f.severity || 'low').toLowerCase();
       if (sev in counts) counts[sev] += 1;
@@ -359,7 +333,13 @@ export function collectSecurityEvidence({
         disposition: null,
       });
     }
-    if (caseworkSecurity.findings.length === 0) {
+  }
+  if (hasScan) {
+    for (const level of levels) {
+      const count = caseworkSecurity.counts?.[level];
+      if (Number.isInteger(count)) counts[level] = Math.max(counts[level], count);
+    }
+    if (caseworkSecurity.status === 'passed' && !Object.values(counts).some(Boolean) && !findings.length) {
       counts.passed += 1;
       findings.push({
         id: 'SEC-PASS-1',
@@ -374,7 +354,7 @@ export function collectSecurityEvidence({
   }
 
   let caseworkSummary = null;
-  if (isObject(caseworkAbuse)) {
+  if (hasAbuse) {
     const passed = caseworkAbuse.status === 'passed';
     const runCount = caseworkAbuse.combinations?.run ?? caseworkAbuse.cases ?? null;
     const totalCount = caseworkAbuse.combinations?.total ?? runCount;
@@ -400,7 +380,7 @@ export function collectSecurityEvidence({
         excerpt: null,
         disposition: null,
       });
-    } else {
+    } else if (caseworkAbuse.status === 'failed') {
       counts.high += 1;
       findings.push({
         id: caseworkAbuse.id || 'CW-FAIL',
@@ -450,6 +430,7 @@ export function collectSecurityEvidence({
     });
   }
 
+  const incomplete = [caseworkSecurity, caseworkAbuse].some(result => result && !['passed', 'failed'].includes(result.status));
   const securityFailed =
     (isObject(caseworkSecurity) && caseworkSecurity.status === 'failed') ||
     (isObject(caseworkAbuse) && caseworkAbuse.status === 'failed') ||
@@ -464,7 +445,7 @@ export function collectSecurityEvidence({
     schema: EVIDENCE_SCHEMA,
     kind: 'security',
     receiptType: receiptKind,
-    status: securityFailed ? 'failed' : 'passed',
+    status: securityFailed ? 'failed' : incomplete ? 'blocked' : 'passed',
     title,
     summary,
     generatedAt: new Date().toISOString(),
@@ -494,6 +475,12 @@ export function collectPerformanceEvidence({
   command = null,
 } = {}) {
   const latMetrics = isObject(caseworkLatency?.metrics) ? caseworkLatency.metrics : {};
+  const hasMetrics = ['minMs', 'meanMs', 'p50Ms', 'p95Ms', 'p99Ms', 'maxMs'].some(key => Number.isFinite(latMetrics[key]));
+  const queryCount = telemetry?.queryCount ?? telemetry?.queries?.count;
+  const hasTelemetry = Number.isInteger(queryCount) || Number.isFinite(telemetry?.durationMs);
+  if (caseworkLatency ? !hasMetrics && caseworkLatency.status === 'passed' : !hasTelemetry) {
+    throw new Error('Expected Casework latency metrics or tap telemetry');
+  }
   const mergedBudget = {
     ...(isObject(caseworkLatency?.budget) ? caseworkLatency.budget : {}),
     ...(isObject(budget) ? budget : {}),
@@ -502,13 +489,13 @@ export function collectPerformanceEvidence({
     ? baseline
     : (isObject(caseworkLatency?.baseline) ? caseworkLatency.baseline : null);
 
-  const sqlQueries = Number.isInteger(telemetry?.queryCount) ? telemetry.queryCount : null;
+  const sqlQueries = Number.isInteger(queryCount) ? queryCount : null;
   const errorLogs = Number.isInteger(telemetry?.errorLogs)
     ? telemetry.errorLogs
     : (Number.isInteger(telemetry?.logs?.errors) ? telemetry.logs.errors : 0);
   const nPlusOne = Boolean(
-    telemetry?.nPlusOne ||
-    (Array.isArray(telemetry?.anomalies) && telemetry.anomalies.some(a => /n\+1/i.test(String(a))))
+    telemetry?.nPlusOne || telemetry?.queries?.nPlusOneSuspects?.length ||
+    (Array.isArray(telemetry?.anomalies) && telemetry.anomalies.some(a => a?.kind === 'n-plus-one' || /n\+1/i.test(String(a))))
   );
 
   const metrics = {
@@ -551,7 +538,9 @@ export function collectPerformanceEvidence({
       }))
     : [];
 
-  const failed = caseworkLatency?.status === 'failed' || breaches.length > 0 || errorLogs > 0;
+  const failed = caseworkLatency?.status === 'failed' || breaches.length > 0 || errorLogs > 0
+    || telemetry?.ok === false || telemetry?.timedOut || (Number.isInteger(telemetry?.exitCode) && telemetry.exitCode !== 0);
+  const incomplete = caseworkLatency && caseworkLatency.status !== 'passed';
   const summaryParts = [];
   if (typeof metrics.p95Ms === 'number') {
     summaryParts.push(
@@ -569,7 +558,7 @@ export function collectPerformanceEvidence({
     schema: EVIDENCE_SCHEMA,
     kind: 'performance',
     receiptType: 'measured-it',
-    status: failed ? 'failed' : 'passed',
+    status: failed ? 'failed' : incomplete ? 'blocked' : 'passed',
     title,
     summary: summaryParts.join(' · '),
     generatedAt: new Date().toISOString(),
@@ -651,12 +640,14 @@ export function collectVisualEvidence({
     parsedChecks.uxAuditFindings = Math.max(parsedChecks.uxAuditFindings, u.uxAuditFindings);
   }
 
+  if (!rawList.length) throw new Error('Expected at least one screenshot capture');
   const normalizedCaptures = rawList.map((c, idx) => {
     const absPath = c.path ? (isAbsolute(c.path) ? c.path : resolve(baseDir || process.cwd(), c.path)) : null;
     let digest = c.sha256 || null;
     if (!digest && absPath && existsSync(absPath)) {
       digest = sha256Hex(readFileSync(absPath));
     }
+    if (!digest) throw new Error('Screenshot capture requires a readable file or a supplied digest');
     return {
       id: c.id || `capture-${idx + 1}`,
       label: c.label || c.viewport || `Capture ${idx + 1}`,
@@ -693,6 +684,37 @@ export function collectVisualEvidence({
   };
 }
 
+function rehearsalSteps(result) {
+  const steps = [];
+  const stage = result.stageFailed;
+  const add = (name, status, detail = null, durationMs = null) => steps.push({ name, status, detail, durationMs });
+  if (result.receipt?.status === 'blocked') {
+    add('Start rehearsal', 'blocked', result.error);
+    return steps;
+  }
+  if (stage === 'seed-error') {
+    add('Seed disposable copy', 'failed', result.error);
+    return steps;
+  }
+  if (result.seededRows !== undefined && (stage !== 'migration-error' || Object.keys(result.tableCounts || {}).length)) {
+    add('Seed disposable copy', 'passed', `${result.seededRows} rows`);
+  }
+  add('Migrate UP', stage === 'migration-error' ? 'failed' : 'passed', stage === 'migration-error' ? result.error : null, result.migrationDurationMs);
+  const queries = (name, results) => {
+    for (const [i, q] of (results || []).entries()) {
+      add(`${name} #${i + 1}`, q.ok ? 'passed' : 'failed', q.error, q.durationMs);
+    }
+  };
+  queries('Prior query', result.priorResults);
+  queries('Post-migration query', result.postResults);
+  if (typeof result.rollbackOk === 'boolean') {
+    const ranQueries = result.rollbackPriorResults?.length > 0;
+    add('Rollback', result.rollbackOk || ranQueries ? 'passed' : 'failed', ranQueries ? null : result.error);
+    queries('Prior query after rollback', result.rollbackPriorResults);
+  }
+  return steps;
+}
+
 /** Build a canonical `migration` evidence artifact from `rehearseSqlMigration` output. */
 export function collectMigrationEvidence({
   rehearsal,
@@ -701,26 +723,28 @@ export function collectMigrationEvidence({
   commit = null,
   command = null,
 } = {}) {
-  const steps = Array.isArray(rehearsal?.steps)
+  const hasSteps = Array.isArray(rehearsal?.steps) && rehearsal.steps.length > 0;
+  if (!hasSteps && !(typeof rehearsal?.ok === 'boolean' && rehearsal.receipt?.type === 'rehearsed-it')) {
+    throw new Error('Expected a rehearsal result or migration steps');
+  }
+  const steps = hasSteps
     ? rehearsal.steps.map(s => ({
         name: String(s.name || s.step || 'Migration step'),
         detail: s.detail || s.sql || s.message || null,
         durationMs: typeof s.durationMs === 'number' ? round2(s.durationMs) : null,
-        status: s.ok === false || s.status === 'failed' ? 'failed' : (s.status || 'passed'),
+        status: s.ok === false ? 'failed' : (s.status || (s.ok === true ? 'passed' : 'blocked')),
       }))
-    : [
-        { name: 'Seed disposable copy', detail: rehearsal?.seedSummary || 'Populated fixture copy', durationMs: null, status: rehearsal?.ok ? 'passed' : 'failed' },
-        { name: 'Migrate UP', detail: rehearsal?.migrationFile || 'Schema migration applied', durationMs: rehearsal?.durationMs ?? null, status: rehearsal?.ok ? 'passed' : 'failed' },
-      ];
+    : rehearsalSteps(rehearsal);
 
-  const ok = rehearsal?.ok !== false && steps.every(s => s.status === 'passed');
+  const blocked = rehearsal.receipt?.status === 'blocked' || steps.some(s => s.status === 'blocked');
+  const ok = rehearsal.ok !== false && steps.every(s => s.status === 'passed');
   const engine = rehearsal?.engine || 'sqlite';
 
   return {
     schema: EVIDENCE_SCHEMA,
     kind: 'migration',
     receiptType: 'rehearsed-it',
-    status: ok ? 'passed' : 'failed',
+    status: blocked ? 'blocked' : ok ? 'passed' : 'failed',
     title,
     summary: rehearsal?.receipt?.proof || `${steps.filter(s => s.status === 'passed').length}/${steps.length} rehearsal steps passed on ${engine}`,
     generatedAt: new Date().toISOString(),
@@ -729,7 +753,7 @@ export function collectMigrationEvidence({
     epistemic: epistemicFor('rehearsed-it', rehearsal?.receipt?.boundary || null),
     data: {
       engine,
-      rowCount: rehearsal?.rowCount ?? null,
+      rowCount: rehearsal.rowCount ?? rehearsal.seededRows ?? null,
       steps,
       postDeployWatch: isObject(postDeployWatch) ? postDeployWatch : null,
     },
@@ -743,41 +767,45 @@ export function collectMigrationEvidence({
  *  - `casework latency --json` output, or
  *  - `casework security --json` output.
  */
-export function detectEvidenceInOutput(stdout, { telemetry = null, commit = null, command = null, title = null } = {}) {
+export function detectEvidenceInOutput(stdout, {
+  telemetry = null, commit = null, command = null, title = null, redact = null, strict = false,
+} = {}) {
   const trimmed = String(stdout || '').trim();
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
   let parsed;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(trimmed, redact ? (_, value) => typeof value === 'string' ? redact(value) : value : undefined);
   } catch {
     return null;
   }
   if (!isObject(parsed)) return null;
 
+  let evidence;
   if (parsed.schema === EVIDENCE_SCHEMA) {
-    const check = validateEvidence(parsed);
-    return check.ok ? parsed : null;
-  }
-  if (parsed.check === 'latency' && isObject(parsed.metrics)) {
-    return collectPerformanceEvidence({
+    evidence = parsed;
+  } else if (parsed.check === 'latency') {
+    evidence = collectPerformanceEvidence({
       caseworkLatency: parsed,
       telemetry,
       title: title || 'Performance latency & budget analysis',
       commit,
       command,
     });
-  }
-  if (parsed.check === 'security' && isObject(parsed.counts)) {
-    return collectSecurityEvidence({
+  } else if (parsed.check === 'security') {
+    evidence = collectSecurityEvidence({
       caseworkSecurity: parsed,
       egressBlocked: Boolean(telemetry?.egressBlocked),
-      strayHosts: telemetry?.outboundHosts || [],
+      strayHosts: telemetry?.strayHosts || [],
       title: title || 'Static security & secret audit',
       commit,
       command,
     });
+  } else {
+    return null;
   }
-  return null;
+  const check = validateEvidence(evidence);
+  if (strict && !check.ok) throw new Error(check.problems.map(p => `${p.at}: ${p.message}`).join('; '));
+  return check.ok ? evidence : null;
 }
 
 /** Attach a validated `verification-planning.evidence.v1` artifact onto a gate in a cloned plan. */

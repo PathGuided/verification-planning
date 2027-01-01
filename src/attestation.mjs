@@ -394,7 +394,8 @@ export function createExecutionReceipt({
     ? Math.max(0, Math.round(runResult.durationMs))
     : 0;
   const assertionFailures = Array.isArray(runResult?.assertionFailures) ? runResult.assertionFailures : [];
-  const executionOk = Boolean(runResult?.ok) && !timedOut && exitCode === 0 && assertionFailures.length === 0;
+  const executionOk = Boolean(runResult?.ok) && !timedOut && exitCode === 0 && assertionFailures.length === 0
+    && (evidence == null || evidence.status === 'passed');
 
   const payload = {
     schema: RECEIPT_SCHEMA,

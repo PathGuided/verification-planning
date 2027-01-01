@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -15,6 +15,7 @@ import {
   detectEvidenceInOutput,
   EVIDENCE_SCHEMA,
   generateSigningKeyPair,
+  rehearseSqlMigration,
   renderMarkdownReceipts,
   runPlanGates,
   validateEvidence,
@@ -307,4 +308,119 @@ test('runner auto-detects casework-style JSON evidence and CLI evidence collect/
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// node --test --test-name-pattern='current evidence' test/evidence-standard.test.mjs
+test('only current evidence determines the signed outcome, even beyond the log limit', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vp-current-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { privateKeyPem, publicKeyPem } = generateSigningKeyPair();
+  const options = { repoDir: dir, planDir: dir, receiptsDir: join(dir, 'receipts'), signingKey: privateKeyPem };
+  const plan = makeBasePlan('node -e "process.stdout.write(require(\'fs\').readFileSync(\'report.json\'))"');
+  const report = collectPerformanceEvidence({
+    caseworkLatency: { status: 'failed', metrics: { p95Ms: 900 } },
+    workload: 'x'.repeat(20000),
+  });
+  writeFileSync(join(dir, 'report.json'), JSON.stringify(report));
+  const first = await runPlanGates(plan, options);
+  const receipt = first.receipts[0];
+  assert.equal(first.results[0].exitCode, 0);
+  assert.equal(first.results[0].ok, false);
+  assert.equal(first.updatedPlan.gates[0].status, 'failed');
+  assert.equal(JSON.parse(readFileSync(join(dir, 'artifacts/ev1.json'))).ok, false);
+  assert.equal(receipt.execution.ok, false);
+  assert.deepEqual(receipt.evidence, report);
+  assert.equal(verifyExecutionReceipt(receipt, { publicKey: publicKeyPem, requireSignature: true }).valid, true);
+
+  writeFileSync(join(dir, 'report.json'), 'plain output');
+  const next = await runPlanGates(first.updatedPlan, options);
+  assert.equal(next.results[0].ok, true);
+  assert.equal(next.updatedPlan.gates[0].evidence, undefined);
+  assert.equal(next.receipts[0].evidence, undefined);
+});
+
+// node --test --test-name-pattern='unsafe snippets' test/evidence-standard.test.mjs
+test('coverage excludes unsafe snippets and distinguishes empty diffs from Git failures', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vp-lcov-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repoDir = join(dir, 'repo');
+  mkdirSync(repoDir);
+  writeFileSync(join(dir, 'private.txt'), 'outside workspace');
+  symlinkSync('../private.txt', join(repoDir, 'linked'));
+  const lcovText = 'SF:../private.txt\nDA:1,0\nend_of_record\nSF:linked\nDA:1,0\nend_of_record';
+  const all = collectCoverageEvidence({ repoDir, lcovText });
+  assert.deepEqual(all.data.files.map(file => file.snippets), [[], []]);
+  const empty = collectCoverageEvidence({ repoDir, lcovText, changedLinesByFile: new Map() });
+  assert.equal(empty.data.changedLinesTotal, 0);
+  assert.equal(empty.data.totalPct, 0);
+  assert.throws(() => collectCoverageEvidence({ repoDir, lcovText, baseRef: 'missing' }), /Cannot compute changed lines/);
+});
+
+// node --test --test-name-pattern='unrelated evidence' test/evidence-standard.test.mjs
+test('empty or unrelated evidence cannot overwrite a gate', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vp-input-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const plan = join(dir, 'plan.json');
+  const input = join(dir, 'latency.json');
+  const original = JSON.stringify(makeBasePlan());
+  writeFileSync(plan, original);
+  writeFileSync(input, JSON.stringify({ check: 'latency', status: 'passed', metrics: { p95Ms: 5 } }));
+  const collect = (...args) => spawnSync(process.execPath, [
+    CLI_PATH, 'evidence', 'collect', '--plan', plan, '--gate', 'EV-1', '--write', ...args,
+  ]);
+  assert.equal(collect('--kind', 'coverage').status, 2);
+  assert.equal(collect('--kind', 'security', '--input', input).status, 2);
+  assert.equal(readFileSync(plan, 'utf8'), original);
+  assert.throws(() => collectVisualEvidence({ uishotText: 'no captures' }), /capture/);
+  assert.throws(() => collectPerformanceEvidence({}), /metrics/);
+});
+
+// node --test --test-name-pattern='nested security' test/evidence-standard.test.mjs
+test('nested security validation rejects incomplete counts and findings before attaching evidence', () => {
+  const report = collectSecurityEvidence({ caseworkSecurity: { status: 'blocked', findings: [] } });
+  assert.equal(report.status, 'blocked');
+  report.data = { counts: {}, findings: [{}] };
+  const { problems } = validateEvidence(report);
+  assert.ok(problems.some(p => p.at === 'data.counts.high'));
+  assert.ok(problems.some(p => p.at === 'data.findings[0].severity'));
+  assert.throws(() => applyEvidenceToGate(makeBasePlan(), 'EV-1', report), /Invalid evidence/);
+});
+
+// node --test --test-name-pattern='native telemetry' test/evidence-standard.test.mjs
+test('native telemetry preserves query suspects, failed tap results and proxy decisions', () => {
+  const perf = collectPerformanceEvidence({
+    telemetry: { queries: { count: 12, nPlusOneSuspects: [{ count: 12 }] } },
+  });
+  assert.equal(perf.data.metrics.sqlQueries, 12);
+  assert.equal(perf.data.metrics.nPlusOne, true);
+  assert.equal(perf.status, 'failed');
+  assert.equal(collectPerformanceEvidence({ telemetry: { ok: false, durationMs: 12 } }).status, 'failed');
+  const scan = JSON.stringify({ check: 'security', status: 'passed', counts: { high: 0 }, findings: [] });
+  const telemetry = { outboundHosts: ['allowed.example'], egressBlocked: true };
+  assert.equal(detectEvidenceInOutput(scan, { telemetry }).status, 'passed');
+  telemetry.strayHosts = ['blocked.example'];
+  const blocked = detectEvidenceInOutput(scan, { telemetry });
+  assert.equal(blocked.status, 'failed');
+  assert.deepEqual(blocked.data.egress.strayHosts, ['blocked.example']);
+});
+
+// node --test --test-name-pattern='native rehearsal' test/evidence-standard.test.mjs
+test('native rehearsal keeps successful stages before a compatibility failure and records rollback checks', async () => {
+  const setup = {
+    schemaSql: 'CREATE TABLE items (id INTEGER);',
+    seedSql: 'INSERT INTO items VALUES (1);',
+    priorQueries: ['SELECT id FROM items;'],
+  };
+  const failed = await rehearseSqlMigration({ ...setup, migrationSql: 'DROP TABLE items;' });
+  const report = collectMigrationEvidence({ rehearsal: failed });
+  assert.equal(report.data.rowCount, 1);
+  assert.deepEqual(report.data.steps.map(s => s.status), ['passed', 'passed', 'failed']);
+  assert.equal(report.status, 'failed');
+  const restored = await rehearseSqlMigration({
+    ...setup, migrationSql: 'ALTER TABLE items ADD COLUMN note TEXT;', rollbackSql: 'ALTER TABLE items DROP COLUMN note;',
+  });
+  const rolledBack = collectMigrationEvidence({ rehearsal: restored });
+  assert.equal(rolledBack.status, 'passed');
+  assert.equal(rolledBack.data.steps.at(-1).name, 'Prior query after rollback #1');
+  assert.equal(validateEvidence(rolledBack).ok, true);
 });
