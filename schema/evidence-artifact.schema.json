@@ -1,0 +1,312 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pathguided.com/schemas/verification-planning/evidence-artifact.v1.schema.json",
+  "title": "Verification Planning Multi-Modal Evidence Artifact (v1)",
+  "description": "Standardized, presentation-ready, Ed25519-signable evidence payload for visual screenshots, test coverage, security audits, performance telemetry, and migration rehearsals.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kind",
+    "receiptType",
+    "status",
+    "title",
+    "summary",
+    "epistemic",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "verification-planning.evidence.v1"
+    },
+    "kind": {
+      "enum": [
+        "visual",
+        "coverage",
+        "security",
+        "performance",
+        "migration",
+        "generic"
+      ]
+    },
+    "receiptType": {
+      "enum": [
+        "tried-to-break-it",
+        "compared-it",
+        "rehearsed-it",
+        "used-it",
+        "ran-it",
+        "measured-it",
+        "read-it",
+        "looked-at-it",
+        "watched-it"
+      ]
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "failed",
+        "blocked",
+        "pending"
+      ]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "commit": {
+      "type": ["string", "null"]
+    },
+    "producer": {
+      "type": "object",
+      "properties": {
+        "tool": { "type": "string", "minLength": 1 },
+        "version": { "type": ["string", "null"] },
+        "command": { "type": ["string", "null"] }
+      }
+    },
+    "epistemic": {
+      "type": "object",
+      "required": ["label", "shows", "limit"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "shows": { "type": "string", "minLength": 1 },
+        "limit": { "type": "string", "minLength": 1 }
+      }
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "visual" } } },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["captures", "checks"],
+            "properties": {
+              "route": { "type": ["string", "null"] },
+              "captures": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "label"],
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1 },
+                    "label": { "type": "string", "minLength": 1 },
+                    "path": { "type": ["string", "null"] },
+                    "sha256": { "type": ["string", "null"] },
+                    "viewport": { "type": ["string", "null"] },
+                    "width": { "type": ["integer", "null"], "minimum": 1 },
+                    "height": { "type": ["integer", "null"], "minimum": 1 },
+                    "baselinePath": { "type": ["string", "null"] },
+                    "diffPath": { "type": ["string", "null"] },
+                    "diffPct": { "type": ["number", "null"], "minimum": 0 }
+                  }
+                }
+              },
+              "checks": {
+                "type": "object",
+                "properties": {
+                  "consoleErrors": { "type": "integer", "minimum": 0 },
+                  "networkErrors": { "type": "integer", "minimum": 0 },
+                  "uxAuditFindings": { "type": "integer", "minimum": 0 },
+                  "a11yViolations": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "coverage" } } },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["diffPct", "files"],
+            "properties": {
+              "diffPct": { "type": "number", "minimum": 0, "maximum": 100 },
+              "diffDeltaPct": { "type": ["number", "null"] },
+              "totalPct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+              "branchPct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+              "testsPassed": { "type": ["integer", "null"], "minimum": 0 },
+              "testsFailed": { "type": ["integer", "null"], "minimum": 0 },
+              "testsTotal": { "type": ["integer", "null"], "minimum": 0 },
+              "changedLinesCovered": { "type": "integer", "minimum": 0 },
+              "changedLinesTotal": { "type": "integer", "minimum": 0 },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["path", "pct", "covered", "total"],
+                  "properties": {
+                    "path": { "type": "string", "minLength": 1 },
+                    "pct": { "type": "number", "minimum": 0, "maximum": 100 },
+                    "covered": { "type": "integer", "minimum": 0 },
+                    "total": { "type": "integer", "minimum": 0 },
+                    "uncoveredRanges": { "type": "array", "items": { "type": "string" } },
+                    "snippets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["line", "hit", "code"],
+                        "properties": {
+                          "line": { "type": "integer", "minimum": 1 },
+                          "hit": { "type": "boolean" },
+                          "code": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "security" } } },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["counts", "findings"],
+            "properties": {
+              "counts": {
+                "type": "object",
+                "required": ["critical", "high", "medium", "low"],
+                "properties": {
+                  "critical": { "type": "integer", "minimum": 0 },
+                  "high": { "type": "integer", "minimum": 0 },
+                  "medium": { "type": "integer", "minimum": 0 },
+                  "low": { "type": "integer", "minimum": 0 },
+                  "passed": { "type": "integer", "minimum": 0 }
+                }
+              },
+              "egress": {
+                "type": "object",
+                "properties": {
+                  "blocked": { "type": "boolean" },
+                  "strayHosts": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "casework": {
+                "type": ["object", "null"],
+                "properties": {
+                  "passed": { "type": ["integer", "null"] },
+                  "total": { "type": ["integer", "null"] },
+                  "scope": { "type": ["string", "null"] },
+                  "counterexample": { "type": ["string", "null"] }
+                }
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["severity", "rule", "summary"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "severity": { "enum": ["critical", "high", "medium", "low", "pass"] },
+                    "rule": { "type": "string", "minLength": 1 },
+                    "location": { "type": ["string", "null"] },
+                    "summary": { "type": "string", "minLength": 1 },
+                    "excerpt": { "type": ["string", "null"] },
+                    "disposition": { "type": ["string", "null"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "performance" } } },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["metrics"],
+            "properties": {
+              "workload": { "type": ["string", "null"] },
+              "samples": { "type": ["integer", "null"], "minimum": 1 },
+              "budget": { "type": "object" },
+              "metrics": {
+                "type": "object",
+                "properties": {
+                  "minMs": { "type": ["number", "null"] },
+                  "meanMs": { "type": ["number", "null"] },
+                  "p50Ms": { "type": ["number", "null"] },
+                  "p95Ms": { "type": ["number", "null"] },
+                  "p99Ms": { "type": ["number", "null"] },
+                  "maxMs": { "type": ["number", "null"] },
+                  "sqlQueries": { "type": ["integer", "null"] },
+                  "nPlusOne": { "type": ["boolean", "null"] },
+                  "rssDeltaMb": { "type": ["number", "null"] },
+                  "errorLogs": { "type": ["integer", "null"] }
+                }
+              },
+              "baseline": { "type": ["object", "null"] },
+              "deltas": { "type": ["object", "null"] },
+              "breaches": { "type": "array", "items": { "type": "object" } },
+              "spans": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["label", "durationMs"],
+                  "properties": {
+                    "label": { "type": "string", "minLength": 1 },
+                    "count": { "type": ["string", "integer", "null"] },
+                    "durationMs": { "type": "number", "minimum": 0 },
+                    "anomaly": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "migration" } } },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["engine", "steps"],
+            "properties": {
+              "engine": { "type": "string", "minLength": 1 },
+              "rowCount": { "type": ["integer", "string", "null"] },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "status"],
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "detail": { "type": ["string", "null"] },
+                    "durationMs": { "type": ["number", "null"], "minimum": 0 },
+                    "status": { "enum": ["passed", "failed", "blocked", "pending"] }
+                  }
+                }
+              },
+              "postDeployWatch": { "type": ["object", "null"] }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

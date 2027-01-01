@@ -4,10 +4,16 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
   analyzeDiffImpact,
   applyCaseworkToGate,
+  applyEvidenceToGate,
   applyRehearsalToGate,
   applyWatchToGate,
   assessPlan,
   buildSafetyContract,
+  collectCoverageEvidence,
+  collectMigrationEvidence,
+  collectPerformanceEvidence,
+  collectSecurityEvidence,
+  collectVisualEvidence,
   decideDeploySafety,
   evaluatePlanExecution,
   evaluatePolicy,
@@ -19,6 +25,7 @@ import {
   RECEIPT_TYPES,
   rehearseSqlMigrationFiles,
   renderEvalReport,
+  renderEvidenceSummary,
   renderMarkdownReceipts,
   renderPlan,
   renderScanReport,
@@ -34,6 +41,7 @@ import {
   startMcpServer,
   syncReceiptFile,
   upsertReceiptBlock,
+  validateEvidence,
   validatePlan,
 } from './index.mjs';
 
@@ -56,6 +64,9 @@ const USAGE = `usage:
   verification-plan eval <manifest.json> <plan.json> [--repo <dir>] [--head <ref>] [--timeout <sec>] [--json]
   verification-plan casework adapter <node|python|go|rust|elixir>
   verification-plan casework import <plan.json> --gate <EV-n> --from-json <file> [--commit <sha>] [--write]
+  verification-plan evidence collect --kind <visual|coverage|security|performance|migration> --input <file> [--repo <dir>] [--base <ref>] [--route <path>] [--title <text>] [--plan <plan.json> --gate <EV-n> --write] [--out <file>] [--json]
+  verification-plan evidence validate <evidence.json> [--json]
+  verification-plan evidence show <evidence.json> [--json]
   verification-plan score <scenario.json> <plan.json>... [--json]
   verification-plan mcp
   verification-plan types`;
@@ -890,6 +901,100 @@ async function run(argv) {
       if (flags['--json']) console.log(JSON.stringify(mapped, null, 2));
       else console.log(`${mapped.status.toUpperCase()}  ${flags['--gate'][0]}  ${mapped.proof}\n  Limits: ${mapped.boundary}`);
       return mapped.status === 'passed' ? 0 : 1;
+    }
+    console.error(USAGE);
+    return 2;
+  }
+
+  if (action === 'evidence') {
+    const [sub, target] = rest;
+    if (sub === 'validate' && target) {
+      const payload = JSON.parse(readFileSync(resolve(target), 'utf8'));
+      const check = validateEvidence(payload);
+      if (flags['--json']) console.log(JSON.stringify(check, null, 2));
+      else if (check.ok) console.log(`VALID  ${payload.kind} (${payload.receiptType})  ${payload.summary}`);
+      else for (const p of check.problems) console.error(`INVALID  ${p.at}: ${p.message}`);
+      return check.ok ? 0 : 1;
+    }
+    if (sub === 'show' && target) {
+      const payload = JSON.parse(readFileSync(resolve(target), 'utf8'));
+      if (flags['--json']) console.log(JSON.stringify(payload, null, 2));
+      else {
+        console.log(`${payload.status.toUpperCase()}  ${renderEvidenceSummary(payload)}`);
+        console.log(`  Proves       ${payload.epistemic?.shows || ''}`);
+        console.log(`  Cannot prove ${payload.epistemic?.limit || ''}`);
+      }
+      return 0;
+    }
+    if (sub === 'collect') {
+      const kind = String(flags['--kind'] || '').toLowerCase();
+      const inputPath = flags['--input'] ? resolve(flags['--input']) : null;
+      if (!inputPath) throw new Error('evidence collect requires --input <file>');
+      const rawText = readFileSync(inputPath, 'utf8');
+      if (!rawText.trim()) throw new Error('Evidence input is empty');
+      const commit = flags['--commit'] ?? null;
+      const title = flags['--title'] ?? undefined;
+      let evidence;
+
+      if (kind === 'coverage') {
+        evidence = collectCoverageEvidence({
+          lcovText: rawText,
+          repoDir: flags['--repo'] || null,
+          baseRef: flags['--base'] || null,
+          title,
+          commit,
+        });
+      } else if (kind === 'security') {
+        const parsed = JSON.parse(rawText);
+        evidence = collectSecurityEvidence({
+          caseworkSecurity: parsed.check === 'security' ? parsed : null,
+          caseworkAbuse: parsed.check && parsed.check !== 'security' ? parsed : null,
+          sarif: Array.isArray(parsed.runs) ? parsed : null,
+          strayHosts: parsed.egressEvents?.filter(event => event.blocked).map(event => event.host) || [],
+          egressBlocked: parsed.egressEvents?.some(event => event.blocked) || false,
+          title,
+          commit,
+        });
+      } else if (kind === 'performance') {
+        const parsed = JSON.parse(rawText);
+        evidence = collectPerformanceEvidence({
+          caseworkLatency: parsed.check === 'latency' ? parsed : null,
+          telemetry: parsed.telemetry ? { ...parsed.telemetry, ok: parsed.ok ?? parsed.telemetry.ok } : null,
+          title,
+          commit,
+        });
+      } else if (kind === 'visual') {
+        const isJson = rawText.trim().startsWith('{') || rawText.trim().startsWith('[');
+        const parsed = isJson ? JSON.parse(rawText) : null;
+        evidence = collectVisualEvidence({
+          captures: Array.isArray(parsed) ? parsed : (parsed?.captures || []),
+          uishotText: isJson ? null : rawText,
+          baseDir: flags['--repo'] || (inputPath ? dirname(inputPath) : process.cwd()),
+          route: flags['--route'] || parsed?.route || null,
+          checks: parsed?.checks || null,
+          title,
+          commit,
+        });
+      } else if (kind === 'migration') {
+        const parsed = JSON.parse(rawText);
+        evidence = collectMigrationEvidence({ rehearsal: parsed, title, commit });
+      } else {
+        console.error('evidence collect requires --kind <visual|coverage|security|performance|migration>');
+        return 2;
+      }
+
+      const check = validateEvidence(evidence);
+      if (!check.ok) throw new Error(check.problems.map(p => `${p.at}: ${p.message}`).join('; '));
+      if (flags['--out']) writeJsonFile(flags['--out'], evidence);
+      if (flags['--plan'] && flags['--gate']?.length === 1 && flags['--write']) {
+        const planPath = resolve(flags['--plan']);
+        const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+        const { updatedPlan } = applyEvidenceToGate(plan, flags['--gate'][0], evidence, { commit });
+        writeJsonFile(planPath, updatedPlan);
+      }
+      if (flags['--json']) console.log(JSON.stringify(evidence, null, 2));
+      else console.log(`${evidence.status.toUpperCase()}  ${renderEvidenceSummary(evidence)}`);
+      return evidence.status === 'passed' ? 0 : 1;
     }
     console.error(USAGE);
     return 2;

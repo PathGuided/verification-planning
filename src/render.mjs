@@ -122,6 +122,7 @@ export function renderMarkdownReceipts(plan, { commit = null, changedFiles = nul
     const obsBits = [];
     if (stale) obsBits.push(`Stale: ${stale}`);
     else if (gap) obsBits.push(`Gap: ${gap}`);
+    else if (gate.evidence?.summary) obsBits.push(`[${gate.evidence.kind}] ${truncate(gate.evidence.summary, 100)}`);
     else if (gate.proof) obsBits.push(truncate(gate.proof, 100));
     else obsBits.push('No result recorded yet');
 
