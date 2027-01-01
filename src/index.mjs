@@ -17,5 +17,6 @@ export * from './pr-sync.mjs';
 export * from './probe.mjs';
 export * from './mcp.mjs';
 export * from './attestation.mjs';
+export * from './evidence.mjs';
 export * from './verdict.mjs';
 export * from './watch.mjs';

@@ -351,6 +351,7 @@ export function createExecutionReceipt({
   runResult = {},
   artifactPath = null,
   falsification = null,
+  evidence = null,
   signingKey = null,
   keyId = null,
   dirtyBefore = undefined,
@@ -420,6 +421,7 @@ export function createExecutionReceipt({
     telemetry: normalizeTelemetry(runResult),
     artifact: normalizeArtifact(artifactPath, repoDir),
     falsification: normalizeFalsification(falsification, resolvedHeadSha),
+    ...(isPlainObject(evidence) ? { evidence, evidenceDigest: sha256Hex(evidence) } : {}),
   };
 
   const receiptDigest = sha256Hex(canonicalJson(payload));
@@ -510,6 +512,13 @@ export function verifyExecutionReceipt(receipt, {
   if (computedDigest && typeof receiptDigest === 'string' && SHA256_HEX_RE.test(receiptDigest)) {
     if (!constantTimeHexEqual(computedDigest, receiptDigest)) {
       errors.push('receiptDigest mismatch: receipt payload was modified after creation');
+    }
+  }
+  if (receipt.evidence !== undefined && receipt.evidence !== null) {
+    if (!isPlainObject(receipt.evidence)) {
+      errors.push('receipt evidence must be a JSON object');
+    } else if (typeof receipt.evidenceDigest !== 'string' || !constantTimeHexEqual(sha256Hex(receipt.evidence), receipt.evidenceDigest)) {
+      errors.push('evidenceDigest mismatch: embedded evidence payload was modified after creation');
     }
   }
 

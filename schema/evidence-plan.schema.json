@@ -563,6 +563,15 @@
               "minLength": 1
             }
           }
+        },
+        "evidence": {
+          "type": "object",
+          "description": "Optional presentation-ready verification-planning.evidence.v1 artifact (visual screenshots, coverage report, security audit, performance analysis, or migration rehearsal).",
+          "required": ["schema", "kind", "receiptType", "status", "title", "summary", "epistemic", "data"],
+          "properties": {
+            "schema": { "const": "verification-planning.evidence.v1" },
+            "kind": { "enum": ["visual", "coverage", "security", "performance", "migration", "generic"] }
+          }
         }
       }
     },

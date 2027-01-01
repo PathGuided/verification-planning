@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createExecutionReceipt } from './attestation.mjs';
 import { createEgressProxy } from './egress-proxy.mjs';
+import { detectEvidenceInOutput } from './evidence.mjs';
 import { PHASES } from './plan.mjs';
 import { prepareAutoProbes } from './probes.mjs';
 import { createTelemetryCollector, evaluateTelemetryAssertions, redactText, toGateTelemetry } from './telemetry.mjs';
@@ -466,6 +467,20 @@ export async function runPlanGates(plan, {
       writtenArtifactPath = target;
     }
 
+    const detectedEvidence = detectEvidenceInOutput(run.stdout, {
+      telemetry: { ...run.gateTelemetry, egressBlocked: Boolean(blockEgress) },
+      commit: headCommit,
+      command: gate.command,
+      title: gate.title || null,
+    }) || (gate.evidence && typeof gate.evidence === 'object' ? gate.evidence : null);
+
+    if (detectedEvidence) {
+      gate.evidence = detectedEvidence;
+      if (!gate.boundary && detectedEvidence.epistemic?.limit) {
+        gate.boundary = detectedEvidence.epistemic.limit;
+      }
+    }
+
     gate.status = effectiveOk ? 'passed' : 'failed';
     if (headCommit) gate.observedCommit = headCommit;
     gate.telemetry = { ...run.gateTelemetry, ...(primaryArtifact ? { artifact: primaryArtifact } : {}) };
@@ -530,6 +545,7 @@ export async function runPlanGates(plan, {
         },
         artifactPath: writtenArtifactPath && existsSync(writtenArtifactPath) ? writtenArtifactPath : null,
         falsification: gateFalsification,
+        evidence: detectedEvidence,
         signingKey: signingKey ?? null,
         keyId: keyId ?? null,
         dirtyBefore,
@@ -549,6 +565,7 @@ export async function runPlanGates(plan, {
         proof: gate.proof,
         anomalies: run.anomalies,
         ...(isolated ? { isolated: true } : {}),
+        ...(detectedEvidence ? { evidence: detectedEvidence } : {}),
         ...(receiptPath ? { receiptPath } : {}),
       },
       receipt,

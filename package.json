@@ -9,7 +9,8 @@
   "bin": { "verification-plan": "./src/cli.mjs" },
   "exports": {
     ".": "./src/index.mjs",
-    "./schema": "./schema/evidence-plan.schema.json"
+    "./schema": "./schema/evidence-plan.schema.json",
+    "./evidence-schema": "./schema/evidence-artifact.schema.json"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
